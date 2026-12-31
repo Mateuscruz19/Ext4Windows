@@ -634,10 +634,7 @@ static void OnWebMessageReceived(const std::wstring& message)
 
     // ── View logs ──
     if (cmd == L"GUI_VIEW_LOGS") {
-        wchar_t temp[MAX_PATH] = {};
-        GetTempPathW(MAX_PATH, temp);
-        std::wstring log_path = std::wstring(temp) + L"ext4windows_server.log";
-        open_with_windows(log_path);
+        open_server_log();
         return;
     }
 

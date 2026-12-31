@@ -425,23 +425,7 @@ void TrayIcon::LaunchInteractive()
 
 void TrayIcon::ViewLogs()
 {
-    wchar_t temp_path[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH, temp_path);
-    std::wstring log_path = std::wstring(temp_path) + L"ext4windows_server.log";
-
-    // If log doesn't exist, create one with a tip
-    if (GetFileAttributesW(log_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        FILE* f = _wfopen(log_path.c_str(), L"w");
-        if (f) {
-            fprintf(f, "No debug log yet.\n\n");
-            fprintf(f, "To enable debug logging, start the server with --debug:\n");
-            fprintf(f, "  ext4windows --debug mount <image>\n");
-            fprintf(f, "\nOr enable debug in Settings (option 6) in the interactive terminal.\n");
-            fclose(f);
-        }
-    }
-
-    ext4windows::open_with_windows(log_path);
+    ext4windows::open_server_log();
     dbg("TrayIcon: opened log file");
 }
 

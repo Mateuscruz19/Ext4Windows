@@ -597,8 +597,7 @@ TEST_CASE("scanning works when the user's name has an accent", "[gui][window]")
     CHECK(window.becomes("S.parts ? S.parts.length : 'none'", "1", 3));
 }
 
-// The tray creates the file first; the window opens one that does not exist
-TEST_CASE("BUG: View Logs opens something when there is no log yet", "[gui][window][!shouldfail]")
+TEST_CASE("View Logs opens something when there is no log yet", "[gui][window]")
 {
     Sandbox sandbox;
     sandbox.write_config("language=0\n");

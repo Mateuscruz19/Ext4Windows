@@ -153,6 +153,24 @@ inline void open_with_windows(const std::wstring& target)
 #endif
 }
 
+// The server writes here when debug is on
+inline std::wstring server_log_path() { return temp_folder() + L"ext4windows_server.log"; }
+
+inline void open_server_log()
+{
+    const std::wstring path = server_log_path();
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        if (FILE* f = _wfopen(path.c_str(), L"w")) {
+            fprintf(f, "No debug log yet.\n\n"
+                       "To write one, turn on debug in Settings, or run:\n"
+                       "  ext4windows quit\n"
+                       "  ext4windows --debug mount <image>\n");
+            fclose(f);
+        }
+    }
+    open_with_windows(path);
+}
+
 // Start another program as Administrator, without waiting for it
 inline void start_as_admin(const wchar_t* program, const std::wstring& arguments)
 {
