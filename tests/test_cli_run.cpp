@@ -311,8 +311,7 @@ static int close_handles_to(const std::wstring& path)
     return closed;
 }
 
-// It opens the disk inside this process before it knows it can report back
-TEST_CASE("BUG: a helper that cannot report back leaves the disk closed", "[cli-run][partition][!shouldfail]")
+TEST_CASE("a helper that cannot report back leaves the disk closed", "[cli-run][partition]")
 {
     Sandbox sandbox;
     TestImage image(L"p10.img");

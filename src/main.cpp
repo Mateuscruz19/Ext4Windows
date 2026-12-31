@@ -319,9 +319,18 @@ static int do_open_device(const wchar_t* device_path, DWORD parent_pid,
     if (h == INVALID_HANDLE_VALUE)
         return 1;
 
+    // First make sure we can report back. A handle the parent never hears about
+    // would keep the disk open until the parent ends.
+    FILE* f = _wfopen(output_path, L"w");
+    if (!f) {
+        CloseHandle(h);
+        return 1;
+    }
+
     // Open the parent process so we can duplicate the handle into it
     HANDLE parent = OpenProcess(PROCESS_DUP_HANDLE, FALSE, parent_pid);
     if (!parent) {
+        fclose(f);
         CloseHandle(h);
         return 1;
     }
@@ -335,14 +344,12 @@ static int do_open_device(const wchar_t* device_path, DWORD parent_pid,
     CloseHandle(h);
     CloseHandle(parent);
 
-    if (!ok)
+    if (!ok) {
+        fclose(f);
         return 1;
+    }
 
     // Write the handle value (as seen by the parent process) to the file
-    FILE* f = _wfopen(output_path, L"w");
-    if (!f)
-        return 1;
-
     fprintf(f, "%llu",
             static_cast<unsigned long long>(
                 reinterpret_cast<uintptr_t>(dup_handle)));
