@@ -359,9 +359,8 @@ TEST_CASE("--foreground works with partitions and explains failures", "[cli-run]
     CHECK(has(orphan, "Boot Linux"));
 }
 
-// lwext4 is built with room for 2 (CONFIG_EXT4_BLOCKDEVS_COUNT). With that
-// fixed, status will still be cut: the server answers with at most 4096 bytes.
-TEST_CASE("BUG: many images can be mounted at the same time", "[cli-run][!shouldfail]")
+// The list of paths is also longer than one pipe buffer
+TEST_CASE("many images can be mounted at the same time", "[cli-run]")
 {
     Sandbox sandbox;
     TestImage image(L"many.img");

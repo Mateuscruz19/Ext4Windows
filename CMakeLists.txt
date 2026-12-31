@@ -29,6 +29,10 @@ target_include_directories(lwext4 PUBLIC
     "${CMAKE_CURRENT_BINARY_DIR}/external/lwext4/include"
 )
 
+# lwext4 has room for 2 file systems by default. Windows has 26 drive letters.
+target_compile_definitions(lwext4 PUBLIC
+    CONFIG_EXT4_BLOCKDEVS_COUNT=26 CONFIG_EXT4_MOUNTPOINTS_COUNT=26)
+
 add_executable(ext4windows
     src/main.cpp
     src/ext4_filesystem.cpp
