@@ -575,9 +575,8 @@ TEST_CASE("Browse opens the Windows file dialog", "[gui][window]")
     browse(window, image.path);
 }
 
-// The dialog makes it the current folder, and Windows then refuses to eject the
-// USB stick it is on until the window closes
-TEST_CASE("BUG: Browse does not hold the folder of the image", "[gui][window][!shouldfail]")
+// As the current folder, it would keep a USB stick from being ejected
+TEST_CASE("Browse does not hold the folder of the image", "[gui][window]")
 {
     Sandbox sandbox;
     KeepFolder keep;

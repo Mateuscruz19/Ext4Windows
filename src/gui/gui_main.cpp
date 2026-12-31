@@ -546,7 +546,9 @@ static void OnWebMessageReceived(const std::wstring& message)
                           L"All Files (*.*)\0*.*\0";
         ofn.lpstrFile = file;
         ofn.nMaxFile = MAX_PATH;
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        // NOCHANGEDIR: otherwise the image's folder becomes our current
+        // folder, and Windows cannot eject the disk it is on
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
         if (GetOpenFileNameW(&ofn)) {
             std::wstring json = L"{\"type\":\"file_selected\",\"path\":\"" +
