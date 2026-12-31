@@ -22,6 +22,7 @@
 #include <cstring>
 #include <algorithm>
 #include <string>
+#include <algorithm>
 #include <vector>
 #include <sddl.h>
 
@@ -55,6 +56,30 @@ void set_modified_timestamps(const char* path)
     int ctime_rc = ext4_ctime_set(path, now);
     dbg("Timestamps(modify): '%s' now=%u rc=%d/%d",
         path, now, mtime_rc, ctime_rc);
+}
+
+// Make a file longer. The new part must read as zeros, but the last block
+// may still hold what was there before the file was cut. The rest of the new
+// part has no blocks, which already reads as zeros.
+int grow_file(ext4_file* f, const std::string& mount_point, uint64_t new_size)
+{
+    ext4_mount_stats stats = {};
+    int rc = ext4_mount_point_stats(mount_point.c_str(), &stats);
+    if (rc != EOK)
+        return rc;
+    const uint64_t old_size = ext4_fsize(f);
+    const uint64_t used = old_size % stats.block_size;
+    if (used != 0) {
+        const uint64_t length = (std::min)(stats.block_size - used, new_size - old_size);
+        const std::vector<char> zeros(static_cast<size_t>(length));
+        size_t written = 0;
+        rc = ext4_fseek(f, static_cast<int64_t>(old_size), SEEK_SET);
+        if (rc == EOK)
+            rc = ext4_fwrite(f, zeros.data(), zeros.size(), &written);
+        if (rc != EOK)
+            return rc;
+    }
+    return ext4_ftruncate(f, new_size);
 }
 
 std::string parent_path_for(const std::string& path,
@@ -961,7 +986,11 @@ NTSTATUS NTAPI Ext4FileSystem::OnWrite(FSP_FILE_SYSTEM* FileSystem,
             write_length = static_cast<ULONG>(file_size - write_offset);
     }
 
-    rc = ext4_fseek(&f, write_offset, SEEK_SET);
+    // Writing past the end leaves a gap that must read as zeros
+    if (write_offset > file_size)
+        rc = grow_file(&f, self->mount_point_, write_offset);
+    if (rc == EOK)
+        rc = ext4_fseek(&f, write_offset, SEEK_SET);
     if (rc != EOK) {
         dbg("Write: fseek failed rc=%d file_size=%llu offset=%llu",
             rc, file_size, write_offset);
@@ -1164,7 +1193,8 @@ NTSTATUS NTAPI Ext4FileSystem::OnSetFileSize(FSP_FILE_SYSTEM* FileSystem,
     uint64_t old_size = ext4_fsize(&f);
     dbg("SetFileSize: truncate old_size=%llu new_size=%llu",
         old_size, NewSize);
-    rc = ext4_ftruncate(&f, NewSize);
+    rc = NewSize > old_size ? grow_file(&f, self->mount_point_, NewSize)
+                            : ext4_ftruncate(&f, NewSize);
     ext4_fclose(&f);
 
     if (rc != EOK) {

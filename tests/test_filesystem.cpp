@@ -388,12 +388,7 @@ TEST_CASE("a disk that needs Linux recovery only mounts read-only", "[fs]")
 }
 
 // ============================================================
-//  Known bugs
-//
-//  Each test says what should happen. [!shouldfail] means it does not happen
-//  yet. When the bug is fixed the run turns red until the tag is removed, so
-//  the test then guards the fix. Only CHECK the bug itself: a failed REQUIRE
-//  in the setup would also count as the expected failure.
+//  Bugs that were fixed and must not come back
 // ============================================================
 
 // Windows reads a big folder in several calls. Every name must come back.
@@ -480,7 +475,7 @@ TEST_CASE("creating a folder that exists is refused", "[fs]")
     CHECK_FALSE(CreateDirectoryW((d / L"a").c_str(), nullptr));
 }
 
-TEST_CASE("BUG: growing a file adds zeros, not old data", "[fs][!shouldfail]")
+TEST_CASE("growing a file adds zeros, not old data", "[fs]")
 {
     TestImage image(L"grow.img");
     Drive d(image, false);
@@ -495,4 +490,21 @@ TEST_CASE("BUG: growing a file adds zeros, not old data", "[fs][!shouldfail]")
         CloseHandle(h);
     }
     CHECK(read_file(d / L"a.txt") == std::string("sec\0\0\0", 6));
+}
+
+TEST_CASE("growing by many blocks and writing past the end leave zeros", "[fs]")
+{
+    TestImage image(L"grow2.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(write_file(d / L"a.txt", std::string(10000, 'x')));
+    HANDLE h = CreateFileW((d / L"a.txt").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(h != INVALID_HANDLE_VALUE);
+    SetFilePointer(h, 5000, nullptr, FILE_BEGIN);
+    CHECK(SetEndOfFile(h));
+    SetFilePointer(h, 20000, nullptr, FILE_BEGIN);
+    DWORD done = 0;
+    CHECK(WriteFile(h, "end", 3, &done, nullptr));
+    CloseHandle(h);
+    CHECK(read_file(d / L"a.txt") == std::string(5000, 'x') + std::string(15000, '\0') + "end");
 }
