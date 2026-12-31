@@ -65,6 +65,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <filesystem>
 #include <fstream>
 
 // ─── Using declarations ─────────────────────────────────────────────
@@ -130,9 +131,8 @@ static std::wstring get_config_path()
 static std::string read_config_value(const std::string& key)
 {
     std::wstring path = get_config_path();
-    std::string spath = to_utf8(path);
 
-    std::ifstream f(spath);
+    std::ifstream f(std::filesystem::path{path});
     std::string line;
     while (std::getline(f, line)) {
         if (line.substr(0, key.size() + 1) == key + "=") {
@@ -145,13 +145,12 @@ static std::string read_config_value(const std::string& key)
 static void write_config_value(const std::string& key, const std::string& value)
 {
     std::wstring path = get_config_path();
-    std::string spath = to_utf8(path);
 
     // Read all lines
     std::vector<std::string> lines;
     bool found = false;
     {
-        std::ifstream f(spath);
+        std::ifstream f(std::filesystem::path{path});
         std::string line;
         while (std::getline(f, line)) {
             if (line.substr(0, key.size() + 1) == key + "=") {
@@ -165,7 +164,7 @@ static void write_config_value(const std::string& key, const std::string& value)
     if (!found) lines.push_back(key + "=" + value);
 
     // Write back
-    std::ofstream f(spath);
+    std::ofstream f(std::filesystem::path{path});
     for (auto& l : lines) f << l << "\n";
 }
 

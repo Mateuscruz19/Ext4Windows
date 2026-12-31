@@ -80,7 +80,7 @@ TEST_CASE("settings are kept and the other lines stay", "[gui]")
     CHECK(get_config_path() == sandbox.config().wstring());
 }
 
-TEST_CASE("BUG: settings are kept when the user's name has an accent", "[gui][!shouldfail]")
+TEST_CASE("settings are kept when the user's name has an accent", "[gui]")
 {
     Sandbox sandbox(L" Jo\u00e3o");
     write_config_value("language", "3");
