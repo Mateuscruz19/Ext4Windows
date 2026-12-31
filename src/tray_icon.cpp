@@ -68,6 +68,19 @@ TrayIcon::TrayIcon(MountManager& manager)
         return;
     }
 
+    // Ask to be told about every new disk. Without this Windows only announces
+    // drives that get a letter, and a Linux disk gets none.
+    //
+    // Docs: https://learn.microsoft.com/en-us/windows/win32/api/winuser/
+    //       nf-winuser-registerdevicenotificationw
+    DEV_BROADCAST_DEVICEINTERFACE_W filter = {};
+    filter.dbcc_size = sizeof(filter);
+    filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    filter.dbcc_classguid = { 0x53F56307, 0xB6BF, 0x11D0,   // GUID_DEVINTERFACE_DISK
+                              { 0x94, 0xF2, 0x00, 0xA0, 0xC9, 0x1E, 0xFB, 0x8B } };
+    if (!RegisterDeviceNotificationW(hwnd_, &filter, DEVICE_NOTIFY_WINDOW_HANDLE))
+        dbg("TrayIcon: RegisterDeviceNotification failed err=%lu", GetLastError());
+
     // Load our custom icon from the embedded resource (ext4windows.rc).
     // IDI_APPICON (1) is defined in the .rc file.
     // GetModuleHandleW(nullptr) makes Windows look inside OUR exe,
@@ -322,39 +335,34 @@ LRESULT CALLBACK TrayIcon::WndProc(HWND hwnd, UINT msg,
     // plugged in or removed. DBT_DEVICEARRIVAL means a new device
     // was connected (e.g. USB drive plugged in).
     //
-    // When we detect a new disk, we scan it for ext4 partitions
-    // in a background thread (scanning needs admin and takes time).
-    // If found, we show a toast notification.
-    //
-    // In Python, this would be like:
-    //   import win32api
-    //   win32api.RegisterWindowMessage("WM_DEVICECHANGE")
-    //   if msg == DBT_DEVICEARRIVAL and dev.dbch_devicetype == DBT_DEVTYP_VOLUME:
-    //       scan_for_ext4()
+    // lParam names the disk that arrived. We only read its partition table,
+    // which needs no Administrator, in a thread so the menu does not freeze.
+    // Disks that were already here do not count.
     //
     // Docs: https://learn.microsoft.com/en-us/windows/win32/devio/
     //       wm-devicechange
     // Docs: https://learn.microsoft.com/en-us/windows/win32/devio/
     //       dbt-devicearrival
-    if (msg == WM_DEVICECHANGE && g_tray_instance) {
-        if (wParam == DBT_DEVICEARRIVAL) {
-            auto* hdr = reinterpret_cast<DEV_BROADCAST_HDR*>(lParam);
-            if (hdr && hdr->dbch_devicetype == DBT_DEVTYP_VOLUME) {
-                dbg("TrayIcon: USB device arrived, scanning for ext4...");
-                // Scan in background thread to avoid blocking the message loop
-                std::thread([]() {
-                    Sleep(2000);  // Give Windows time to initialize the device
-                    auto partitions = scan_ext4_partitions();
-                    if (!partitions.empty() && g_tray_instance) {
-                        wchar_t msg[128];
-                        swprintf_s(msg,
-                            L"Found %zu ext4 partition(s). Open Ext4Windows to mount.",
-                            partitions.size());
-                        g_tray_instance->ShowBalloon(
-                            L"Linux Drive Detected", msg);
-                    }
-                }).detach();
-            }
+    if (msg == WM_DEVICECHANGE && wParam == DBT_DEVICEARRIVAL && g_tray_instance) {
+        auto* hdr = reinterpret_cast<DEV_BROADCAST_HDR*>(lParam);
+        if (hdr && hdr->dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE) {
+            const std::wstring disk =
+                reinterpret_cast<DEV_BROADCAST_DEVICEINTERFACE_W*>(hdr)->dbcc_name;
+            dbg("TrayIcon: disk arrived: %ls", disk.c_str());
+            std::thread([disk]() {
+                Sleep(2000);  // Give Windows time to initialize the device
+                std::vector<uint8_t> buffer;
+                if (!read_disk_layout(disk.c_str(), buffer))
+                    return;
+                const size_t count = find_linux_partitions(
+                    *reinterpret_cast<DRIVE_LAYOUT_INFORMATION_EX*>(buffer.data()), 0).size();
+                if (count > 0 && g_tray_instance) {
+                    wchar_t text[128];
+                    swprintf_s(text,
+                        L"Found %zu Linux partition(s). Open Ext4Windows to mount.", count);
+                    g_tray_instance->ShowBalloon(L"Linux Drive Detected", text);
+                }
+            }).detach();
         }
     }
 

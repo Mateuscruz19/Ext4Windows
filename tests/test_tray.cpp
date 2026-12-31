@@ -18,6 +18,7 @@
 // Windows sends for a click or a menu choice.
 
 #include "test_program.hpp"
+#include "partition_scanner.hpp"
 #include "server.hpp"
 #include "tray_icon.hpp"
 
@@ -190,39 +191,52 @@ private:
     std::filesystem::path path_;
 };
 
-static void plug_in_disk()
+// The message Windows sends for a new disk. A file stands in for the disk: it
+// holds the answer to "which partitions do you have?".
+static void plug_in_disk(const Sandbox& sandbox, const wchar_t* name, BYTE partition_type)
 {
-    DEV_BROADCAST_HDR device = { sizeof(device), DBT_DEVTYP_VOLUME, 0 };
+    DRIVE_LAYOUT_INFORMATION_EX layout = {};
+    layout.PartitionStyle = PARTITION_STYLE_MBR;
+    layout.PartitionCount = 1;
+    layout.PartitionEntry[0].PartitionNumber = 1;
+    layout.PartitionEntry[0].PartitionLength.QuadPart = 1 << 30;
+    layout.PartitionEntry[0].Mbr.PartitionType = partition_type;
+    const std::wstring path = (sandbox.folder / name).wstring();
+    std::ofstream(std::filesystem::path(path), std::ios::binary)
+        .write(reinterpret_cast<const char*>(&layout), sizeof(layout));
+
+    std::vector<BYTE> message(sizeof(DEV_BROADCAST_DEVICEINTERFACE_W) + path.size() * sizeof(wchar_t));
+    auto* device = reinterpret_cast<DEV_BROADCAST_DEVICEINTERFACE_W*>(message.data());
+    device->dbcc_size = static_cast<DWORD>(message.size());
+    device->dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    memcpy(device->dbcc_name, path.c_str(), (path.size() + 1) * sizeof(wchar_t));
     EnumThreadWindows(GetCurrentThreadId(), [](HWND hwnd, LPARAM device) -> BOOL {
         SendMessageW(hwnd, WM_DEVICECHANGE, DBT_DEVICEARRIVAL, device);
         return TRUE;
-    }, reinterpret_cast<LPARAM>(&device));
+    }, reinterpret_cast<LPARAM>(device));
 }
 
-TEST_CASE("plugging in a Linux disk shows a notice to an Administrator", "[tray]")
+TEST_CASE("plugging in a Linux disk shows a notice", "[tray]")
 {
     Sandbox sandbox;
-    TestImage image(L"usb.img");
-    Setting partitions(L"EXT4W_TEST_PARTITIONS", image.path);
-    Setting admin(L"EXT4W_TEST_ADMIN", L"1");
     MountManager manager;
     TrayIcon tray(manager);
     Log log(sandbox);
-    plug_in_disk();
-    CHECK(wait_until([&] { return log.has("Linux Drive Detected: Found 1 ext4 partition(s)."); }, 5));
+    CHECK_FALSE(log.has("RegisterDeviceNotification failed"));
+    plug_in_disk(sandbox, L"windows.bin", 0x07);
+    Sleep(3000);
+    CHECK_FALSE(log.has("Linux Drive Detected"));
+    plug_in_disk(sandbox, L"linux.bin", 0x83);
+    CHECK(wait_until([&] { return log.has("Linux Drive Detected: Found 1 Linux partition(s)."); }, 5));
 }
 
-// The server runs without Administrator, and then Windows hides the disks from it
-TEST_CASE("BUG: plugging in a Linux disk shows a notice", "[tray][!shouldfail]")
+// This computer's own disk. The tests do not run as Administrator on a desktop.
+TEST_CASE("the partition table can be read without Administrator", "[tray]")
 {
-    Sandbox sandbox;
-    TestImage image(L"usb2.img");
-    Setting partitions(L"EXT4W_TEST_PARTITIONS", image.path);
-    MountManager manager;
-    TrayIcon tray(manager);
-    Log log(sandbox);
-    plug_in_disk();
-    CHECK(wait_until([&] { return log.has("Linux Drive Detected"); }, 5));
+    std::vector<uint8_t> buffer;
+    REQUIRE(read_disk_layout(L"\\\\.\\PhysicalDrive0", buffer));
+    CHECK(reinterpret_cast<DRIVE_LAYOUT_INFORMATION_EX*>(buffer.data())->PartitionCount > 0);
+    CHECK_FALSE(read_disk_layout(L"\\\\.\\PhysicalDrive99", buffer));
 }
 
 TEST_CASE("mounting gives the drive our icon and unmounting takes it back", "[tray]")

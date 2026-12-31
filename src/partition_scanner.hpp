@@ -47,3 +47,7 @@ bool check_ext4_superblock(const wchar_t* device_path);
 // hold something other than ext4.
 std::vector<PartitionInfo> find_linux_partitions(const DRIVE_LAYOUT_INFORMATION_EX& layout,
                                                  int disk);
+
+// Ask a disk for its partition table. Works without Administrator. On success
+// `buffer` holds a DRIVE_LAYOUT_INFORMATION_EX.
+bool read_disk_layout(const wchar_t* disk_path, std::vector<uint8_t>& buffer);

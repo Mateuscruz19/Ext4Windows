@@ -159,6 +159,34 @@ std::vector<PartitionInfo> find_linux_partitions(const DRIVE_LAYOUT_INFORMATION_
     return results;
 }
 
+bool read_disk_layout(const wchar_t* disk_path, std::vector<uint8_t>& buffer)
+{
+    // DRIVE_LAYOUT_INFORMATION_EX is variable-size, so use a generous buffer
+    buffer.assign(16384, 0);
+    DWORD returned = 0;
+
+    // Access 0 is enough to ask about a disk and needs no Administrator.
+    // Reading its content does.
+    HANDLE h = CreateFileW(disk_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    BOOL ok = DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, nullptr, 0, buffer.data(),
+                              static_cast<DWORD>(buffer.size()), &returned, nullptr);
+    if (!ok)
+        dbg("  Could not get partition layout of %ls (err=%lu)", disk_path, GetLastError());
+    CloseHandle(h);
+#ifdef EXT4W_TEST_INSTANCE
+    if (!ok) {   // a file that holds the answer of a disk
+        if (FILE* f = _wfopen(disk_path, L"rb")) {
+            ok = fread(buffer.data(), 1, buffer.size(), f) >= sizeof(DRIVE_LAYOUT_INFORMATION_EX);
+            fclose(f);
+        }
+    }
+#endif
+    return ok != FALSE;
+}
+
 std::vector<PartitionInfo> scan_ext4_partitions()
 {
     std::vector<PartitionInfo> results;
@@ -192,30 +220,12 @@ std::vector<PartitionInfo> scan_ext4_partitions()
         wchar_t disk_path[64];
         swprintf(disk_path, 64, L"\\\\.\\PhysicalDrive%d", disk);
 
-        HANDLE h = CreateFileW(disk_path, GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-            OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE)
+        std::vector<uint8_t> buffer;
+        if (!read_disk_layout(disk_path, buffer))
             continue;
-
         dbg("Scanning disk %d", disk);
 
-        // Get partition layout. We allocate a generous buffer because
-        // DRIVE_LAYOUT_INFORMATION_EX is variable-size.
-        uint8_t layout_buf[16384] = {};
-        DWORD returned = 0;
-
-        BOOL ok = DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
-            nullptr, 0, layout_buf, sizeof(layout_buf), &returned, nullptr);
-        CloseHandle(h);
-
-        if (!ok) {
-            dbg("  Could not get partition layout for disk %d (err=%lu)",
-                disk, GetLastError());
-            continue;
-        }
-
-        auto* layout = reinterpret_cast<DRIVE_LAYOUT_INFORMATION_EX*>(layout_buf);
+        auto* layout = reinterpret_cast<DRIVE_LAYOUT_INFORMATION_EX*>(buffer.data());
         dbg("  Partition style=%d, count=%lu",
             (int)layout->PartitionStyle, layout->PartitionCount);
 
