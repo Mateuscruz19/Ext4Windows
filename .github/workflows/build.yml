@@ -35,6 +35,7 @@ jobs:
         run: ctest --output-on-failure
 
       - name: Install WinFsp with the app on a computer without it
+        timeout-minutes: 5
         shell: pwsh
         run: ./scripts/check_winfsp_setup.ps1 "$PWD/build"
 
