@@ -464,63 +464,12 @@ void TrayIcon::ViewLogs()
 // Docs: https://learn.microsoft.com/en-us/windows/win32/setupapi/
 //       run-and-runonce-registry-keys
 
-// Registry path and value name
-static const wchar_t* RUN_KEY =
-    L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t* RUN_VALUE = ext4windows::APP_NAME;
-
 bool TrayIcon::IsAutoStartEnabled()
 {
-    // Try to read the registry value. If it exists, auto-start is enabled.
-    // RegGetValueW is a simpler wrapper around RegQueryValueExW.
-    // Docs: https://learn.microsoft.com/en-us/windows/win32/api/winreg/
-    //       nf-winreg-reggetvaluew
-    DWORD size = 0;
-    LONG result = RegGetValueW(
-        HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE,
-        RRF_RT_REG_SZ,    // Only accept REG_SZ (string) type
-        nullptr,           // Don't need the type
-        nullptr,           // Don't need the data (just checking existence)
-        &size);            // Size of the data
-
-    return result == ERROR_SUCCESS;
+    return ext4windows::is_autostart_enabled();
 }
 
 void TrayIcon::ToggleAutoStart()
 {
-    if (IsAutoStartEnabled()) {
-        // Remove the registry value → disable auto-start
-        // RegDeleteKeyValueW deletes a specific value from a key.
-        // Docs: https://learn.microsoft.com/en-us/windows/win32/api/winreg/
-        //       nf-winreg-regdeletekeyvaluew
-        HKEY key;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0,
-                          KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
-            RegDeleteValueW(key, RUN_VALUE);
-            RegCloseKey(key);
-            dbg("AutoStart: disabled");
-        }
-    } else {
-        // Add the registry value → enable auto-start
-        // Get the path to our own exe
-        // The value is: "path\to\ext4windows.exe" --server
-        // This tells Windows to run our server on login.
-        std::wstring cmd = L"\"";
-        cmd += ext4windows::exe_path();
-        cmd += L"\" --server";
-
-        HKEY key;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0,
-                          KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
-            // RegSetValueExW sets a registry value.
-            // REG_SZ = null-terminated string type.
-            // Docs: https://learn.microsoft.com/en-us/windows/win32/api/
-            //       winreg/nf-winreg-regsetvalueexw
-            RegSetValueExW(key, RUN_VALUE, 0, REG_SZ,
-                reinterpret_cast<const BYTE*>(cmd.c_str()),
-                static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
-            RegCloseKey(key);
-            dbg("AutoStart: enabled → %ls", cmd.c_str());
-        }
-    }
+    ext4windows::set_autostart(!IsAutoStartEnabled());
 }

@@ -171,6 +171,35 @@ inline void open_server_log()
     open_with_windows(path);
 }
 
+// Programs in this list start when the user logs in
+// Docs: https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys
+inline const wchar_t* RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+inline bool is_autostart_enabled()
+{
+    return RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, APP_NAME, RRF_RT_REG_SZ, nullptr, nullptr,
+                        nullptr) == ERROR_SUCCESS;
+}
+
+// The list may not exist yet for a new Windows user. RegCreateKeyExW opens it,
+// or makes it when it is missing.
+// Docs: https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regcreatekeyexw
+inline void set_autostart(bool enable)
+{
+    HKEY key = nullptr;
+    LSTATUS error = RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, nullptr, 0, KEY_SET_VALUE,
+                                    nullptr, &key, nullptr);
+    if (error == ERROR_SUCCESS) {
+        const std::wstring command = L"\"" + exe_path() + L"\" --server";
+        error = enable ? RegSetValueExW(key, APP_NAME, 0, REG_SZ,
+                                        reinterpret_cast<const BYTE*>(command.c_str()),
+                                        static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)))
+                       : RegDeleteValueW(key, APP_NAME);
+        RegCloseKey(key);
+    }
+    dbg("AutoStart: enable=%d err=%ld", enable, error);
+}
+
 // Start another program as Administrator, without waiting for it
 inline void start_as_admin(const wchar_t* program, const std::wstring& arguments)
 {

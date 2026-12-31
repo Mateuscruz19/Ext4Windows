@@ -99,6 +99,27 @@ TEST_CASE("start on login is switched in the registry", "[gui]")
     CHECK_FALSE(is_autostart_enabled());
 }
 
+// A new Windows user may not have the list of programs that start on login
+TEST_CASE("start on login works when nothing has used it before", "[gui]")
+{
+    Sandbox sandbox;
+    // Give this program an empty registry of its own
+    const std::wstring name = L"Software\\Ext4Windows-test-" + std::to_wstring(GetCurrentProcessId());
+    HKEY empty = nullptr;
+    REQUIRE(RegCreateKeyExW(HKEY_CURRENT_USER, name.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS,
+                            nullptr, &empty, nullptr) == ERROR_SUCCESS);
+    REQUIRE(RegOverridePredefKey(HKEY_CURRENT_USER, empty) == ERROR_SUCCESS);
+    set_autostart(false);
+    const bool before = is_autostart_enabled();
+    set_autostart(true);
+    const bool after = is_autostart_enabled();
+    RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);   // back to the real one
+    RegCloseKey(empty);
+    CHECK(RegDeleteTreeW(HKEY_CURRENT_USER, name.c_str()) == ERROR_SUCCESS);
+    CHECK_FALSE(before);
+    CHECK(after);
+}
+
 TEST_CASE("the window edges resize and the inside does not", "[gui]")
 {
     HWND hwnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 100, 200, 400, 300, nullptr, nullptr,

@@ -167,45 +167,6 @@ static void save_config()
     fclose(f);
 }
 
-// ── Auto-start registry helpers (same key as tray_icon.cpp) ──
-
-static const wchar_t* AUTOSTART_RUN_KEY =
-    L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t* AUTOSTART_RUN_VALUE = ext4windows::APP_NAME;
-
-static bool is_autostart_enabled()
-{
-    DWORD size = 0;
-    LONG result = RegGetValueW(
-        HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, AUTOSTART_RUN_VALUE,
-        RRF_RT_REG_SZ, nullptr, nullptr, &size);
-    return result == ERROR_SUCCESS;
-}
-
-static void toggle_autostart()
-{
-    if (is_autostart_enabled()) {
-        HKEY key;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, 0,
-                          KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
-            RegDeleteValueW(key, AUTOSTART_RUN_VALUE);
-            RegCloseKey(key);
-        }
-    } else {
-        std::wstring cmd = L"\"";
-        cmd += ext4windows::exe_path();
-        cmd += L"\" --server";
-        HKEY key;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, 0,
-                          KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
-            RegSetValueExW(key, AUTOSTART_RUN_VALUE, 0, REG_SZ,
-                reinterpret_cast<const BYTE*>(cmd.c_str()),
-                static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
-            RegCloseKey(key);
-        }
-    }
-}
-
 static const char* tr(const char* en, const char* pt,
                       const char* es, const char* de,
                       const char* fr, const char* zh,
@@ -1294,8 +1255,8 @@ static void do_settings()
             "\xe7\x99\xbb\xe5\xbd\x95\xe6\x97\xb6\xe5\x90\xaf\xe5\x8a\xa8",
             "\xe3\x83\xad\xe3\x82\xb0\xe3\x82\xa4\xe3\x83\xb3\xe6\x99\x82\xe3\x81\xab\xe8\xb5\xb7\xe5\x8b\x95",
             "\xd0\x97\xd0\xb0\xd0\xbf\xd1\x83\xd1\x81\xd0\xba \xd0\xbf\xd1\x80\xd0\xb8 \xd0\xb2\xd1\x85\xd0\xbe\xd0\xb4\xd0\xb5"));
-        set_color(is_autostart_enabled() ? CLR_GREEN : CLR_RED);
-        printf("%s\n", is_autostart_enabled()
+        set_color(ext4windows::is_autostart_enabled() ? CLR_GREEN : CLR_RED);
+        printf("%s\n", ext4windows::is_autostart_enabled()
             ? tr("ON", "LIGADO", "ACTIVADO", "AN", "ACTIVE",
                  "\xe5\xbc\x80", "\xe3\x82\xaa\xe3\x83\xb3",
                  "\xd0\x92\xd0\x9a\xd0\x9b")
@@ -1366,7 +1327,7 @@ static void do_settings()
                 save_config();
                 break;
             case '3':
-                toggle_autostart();
+                ext4windows::set_autostart(!ext4windows::is_autostart_enabled());
                 break;
             case '4':
                 g_debug = !g_debug;

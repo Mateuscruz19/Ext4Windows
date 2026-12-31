@@ -168,46 +168,6 @@ static void write_config_value(const std::string& key, const std::string& value)
     for (auto& l : lines) f << l << "\n";
 }
 
-// ─── Auto-start registry helpers ────────────────────────────────────
-// Same registry key as the tray icon uses.
-// HKCU\Software\Microsoft\Windows\CurrentVersion\Run
-//
-// Docs: https://learn.microsoft.com/en-us/windows/win32/api/winreg/
-
-static bool is_autostart_enabled()
-{
-    HKEY key;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-        0, KEY_READ, &key) != ERROR_SUCCESS)
-        return false;
-
-    DWORD type = 0, size = 0;
-    bool exists = (RegQueryValueExW(key, APP_NAME, nullptr,
-                   &type, nullptr, &size) == ERROR_SUCCESS);
-    RegCloseKey(key);
-    return exists;
-}
-
-static void set_autostart(bool enable)
-{
-    HKEY key;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-        L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-        0, KEY_SET_VALUE, &key) != ERROR_SUCCESS)
-        return;
-
-    if (enable) {
-        std::wstring val = L"\"" + exe_path() + L"\" --server";
-        RegSetValueExW(key, APP_NAME, 0, REG_SZ,
-                       (const BYTE*)val.c_str(),
-                       (DWORD)((val.size() + 1) * sizeof(wchar_t)));
-    } else {
-        RegDeleteValueW(key, APP_NAME);
-    }
-    RegCloseKey(key);
-}
-
 // ─── Pipe communication ─────────────────────────────────────────────
 // Sends a command to the server via the named pipe and returns the
 // response. This is the same protocol used by client.cpp.
