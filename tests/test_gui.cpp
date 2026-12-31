@@ -444,8 +444,8 @@ TEST_CASE("the window shows the server's error", "[gui][window]")
     CHECK(window.js("S.busy") == "false");
 }
 
-// A path has no spaces, so the line never breaks
-TEST_CASE("BUG: a long error stays inside its box", "[gui][window][!shouldfail]")
+// A path has no spaces where the line could break
+TEST_CASE("a long error stays inside its box", "[gui][window]")
 {
     Sandbox sandbox;
     sandbox.write_config("language=0\n");

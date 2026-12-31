@@ -146,7 +146,7 @@ legend { padding: 0 6px; font-weight: 600; color: var(--navy); }
 .dot { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 1px solid var(--navy); border-radius: 50%; background: var(--orange); }
 .off .dot { background: transparent; }
 
-.toast { position: fixed; right: 20px; bottom: 124px; max-width: 460px; padding: 11px 16px; border: 1px solid #6F7D98; border-radius: 4px; background: linear-gradient(#fff, #E9EEF6); box-shadow: 0 4px 14px rgba(5,8,15,.4); visibility: hidden; opacity: 0; transition: opacity .15s; }
+.toast { position: fixed; right: 20px; bottom: 124px; max-width: 460px; overflow-wrap: anywhere; padding: 11px 16px; border: 1px solid #6F7D98; border-radius: 4px; background: linear-gradient(#fff, #E9EEF6); box-shadow: 0 4px 14px rgba(5,8,15,.4); visibility: hidden; opacity: 0; transition: opacity .15s; }
 .toast.show { visibility: visible; opacity: 1; }
 .toast.err { border-color: #C4682A; background: linear-gradient(#FFF6EE, #FFDDBF); }
 .lang { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; background: rgba(5,8,15,.6); }
