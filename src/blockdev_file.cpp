@@ -16,6 +16,8 @@
 
 #include "blockdev_file.hpp"
 
+#include <windows.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,7 +30,7 @@ static constexpr uint32_t BLOCK_SIZE = 512;
 
 struct file_blockdev_data {
     FILE* file;
-    char path[512];
+    wchar_t path[1024];
     uint8_t block_buf[BLOCK_SIZE];
     ext4_blockdev_iface iface;
     ext4_blockdev bdev;
@@ -38,10 +40,10 @@ static int file_open(struct ext4_blockdev* bdev)
 {
     auto* data = static_cast<file_blockdev_data*>(bdev->bdif->p_user);
 
-    data->file = fopen(data->path, "r+b");
+    data->file = _wfopen(data->path, L"r+b");
     if (!data->file) {
         // Try read-only
-        data->file = fopen(data->path, "rb");
+        data->file = _wfopen(data->path, L"rb");
         if (!data->file)
             return EIO;
     }
@@ -107,8 +109,12 @@ struct ext4_blockdev* create_file_blockdev(const char* path)
 {
     auto* data = new file_blockdev_data{};
 
-    strncpy(data->path, path, sizeof(data->path) - 1);
-    data->path[sizeof(data->path) - 1] = '\0';
+    // The path is UTF-8, but fopen would read it in the old Windows code page
+    // and miss any file with accents. _wfopen takes UTF-16 and finds them all.
+    // If the path is too long this leaves it empty, and opening it fails.
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, data->path,
+                             static_cast<int>(sizeof(data->path) / sizeof(wchar_t))))
+        data->path[0] = L'\0';
     data->file = nullptr;
 
     // Set up the interface

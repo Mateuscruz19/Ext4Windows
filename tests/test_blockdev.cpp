@@ -269,3 +269,24 @@ TEST_CASE("ext4_device_register with null name fails", "[blockdev][ext4][error]"
     ext4_device_unregister("dup_test");
     destroy_file_blockdev(bdev);
 }
+
+TEST_CASE("file_blockdev opens a path with accents", "[blockdev][file]")
+{
+    wchar_t dir[MAX_PATH] = {};
+    REQUIRE(GetTempPathW(MAX_PATH, dir) != 0);
+    std::wstring path = std::wstring(dir) + L"ext4w_a\u00e7\u00e3o_\u65e5.img";
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    REQUIRE(f != nullptr);
+    char sector[512] = { 'o', 'k' };
+    fwrite(sector, 1, sizeof(sector), f);
+    fclose(f);
+
+    char utf8[1024] = {};
+    WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, utf8, sizeof(utf8), nullptr, nullptr);
+    struct ext4_blockdev* bdev = create_file_blockdev(utf8);
+    REQUIRE(bdev != nullptr);
+    CHECK(bdev->bdif->open(bdev) == EOK);
+    CHECK(bdev->part_size == 512);
+    destroy_file_blockdev(bdev);
+    DeleteFileW(path.c_str());
+}

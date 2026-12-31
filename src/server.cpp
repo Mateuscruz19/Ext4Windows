@@ -288,6 +288,14 @@ std::string MountManager::MountImage(const std::wstring& image_path,
         return msg;
     }
 
+    // Two mounts of one filesystem do not see each other's changes, and
+    // writing through either can corrupt it.
+    for (auto& [letter, other] : mounts_) {
+        if (_wcsicmp(other->source_path.c_str(), image_path.c_str()) == 0)
+            return std::string("ERROR Already mounted on ") +
+                   static_cast<char>(letter) + ":";
+    }
+
     // Convert wide path to UTF-8 for blockdev_file
     int len = WideCharToMultiByte(CP_UTF8, 0, image_path.c_str(), -1,
                                    nullptr, 0, nullptr, nullptr);
@@ -360,6 +368,14 @@ std::string MountManager::MountPartition(const std::wstring& device_path,
         snprintf(msg, sizeof(msg), "ERROR Drive %c: is already in use",
                  static_cast<char>(drive_letter));
         return msg;
+    }
+
+    // Two mounts of one filesystem do not see each other's changes, and
+    // writing through either can corrupt it.
+    for (auto& [letter, other] : mounts_) {
+        if (_wcsicmp(other->source_path.c_str(), device_path.c_str()) == 0)
+            return std::string("ERROR Already mounted on ") +
+                   static_cast<char>(letter) + ":";
     }
 
     // Create the raw block device. A non-elevated background server obtains
