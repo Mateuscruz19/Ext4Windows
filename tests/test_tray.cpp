@@ -140,7 +140,9 @@ TEST_CASE("the tray opens the window", "[tray]")
     TestImage image(L"tray4.img");
     // Start this script in place of the program, to see that it was started
     const auto script = sandbox.folder / L"window.cmd";
-    std::ofstream(script) << "@echo %~1started>> \"%~dp0started.txt\"\n";
+    // Try again while an earlier copy still holds the file
+    std::ofstream(script) << "@echo off\n:again\n"
+                             "(echo %~1started>> \"%~dp0started.txt\") 2>nul || goto again\n";
     HWND tray = nullptr;
     {
         Setting exe(L"EXT4W_TEST_EXE", L"");
