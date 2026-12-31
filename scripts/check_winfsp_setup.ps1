@@ -13,7 +13,7 @@ Copy-Item "$Build/ext4w.exe" $app   # nothing else in that folder
 
 # An image with a file system in it, left behind by a test
 $env:EXT4W_KEEP_IMAGES = '1'
-& "$Build/tests/test_blockdev.exe" 'partition: read-only refuses writes' | Out-Null
+& "$Build/tests/test_blockdev.exe" 'partition: read-only never writes to the disk' | Out-Null
 $image = (Get-ChildItem $env:TEMP -Filter 'ext4w_*_bd3.img' | Select-Object -First 1).FullName
 if (-not $image) { throw 'No test image' }
 

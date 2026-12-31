@@ -15,6 +15,7 @@
 // with this program; if not, see <https://www.gnu.org/licenses/>.
 
 #include "blockdev_partition.hpp"
+#include "memory_writes.hpp"
 #include "utils.hpp"
 #include "debug_log.hpp"
 #include "platform.hpp"
@@ -36,6 +37,7 @@ static constexpr uint32_t BLOCK_SIZE = 512;
 struct partition_blockdev_data {
     HANDLE handle;
     bool read_only;
+    MemoryWrites kept;      // only used with read_only
     bool retain_handle_between_mounts;
     uint32_t sector_size;   // smallest piece the disk can read or write
     wchar_t path[256];
@@ -184,21 +186,27 @@ static int part_bread(struct ext4_blockdev* bdev, void* buf, uint64_t blk_id,
                        uint32_t blk_cnt)
 {
     auto* data = static_cast<partition_blockdev_data*>(bdev->bdif->p_user);
-    return transfer(data, buf, blk_id, blk_cnt, false);
+    const int rc = transfer(data, buf, blk_id, blk_cnt, false);
+    if (rc == EOK)
+        data->kept.apply(buf, blk_id, blk_cnt);
+    return rc;
 }
 
 static int part_bwrite(struct ext4_blockdev* bdev, const void* buf,
                         uint64_t blk_id, uint32_t blk_cnt)
 {
     auto* data = static_cast<partition_blockdev_data*>(bdev->bdif->p_user);
-    if (data->read_only)
-        return EPERM;
+    if (data->read_only) {
+        data->kept.save(buf, blk_id, blk_cnt);
+        return EOK;
+    }
     return transfer(data, const_cast<void*>(buf), blk_id, blk_cnt, true);
 }
 
 static int part_close(struct ext4_blockdev* bdev)
 {
     auto* data = static_cast<partition_blockdev_data*>(bdev->bdif->p_user);
+    data->kept.clear();
 
     // A handle duplicated from the elevated helper cannot be reopened by
     // pathname in this non-elevated process. Keep it alive across the logical

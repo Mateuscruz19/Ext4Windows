@@ -18,6 +18,7 @@
 // calls Explorer and other programs make.
 
 #include "test_image.hpp"
+#include "blockdev_partition.hpp"
 #include "ext4_filesystem.hpp"
 
 #include <algorithm>
@@ -31,25 +32,29 @@ public:
     std::wstring root;   // "Z:\"
     NTSTATUS status;
 
-    Drive(const TestImage& image, bool read_only, wchar_t letter = 0)
+    // `partition` opens the image the way a partition is opened
+    Drive(const TestImage& image, bool read_only, wchar_t letter = 0, bool partition = false)
+        : partition_(partition)
     {
         if (!letter)
             letter = free_drive_letter();
         root = std::wstring(1, letter) + L":\\";
-        dev_ = image.open();
+        dev_ = partition ? create_partition_blockdev(image.path.c_str(), read_only)
+                         : image.open(read_only);
         wchar_t point[] = { letter, L':', 0 };
         status = fs_.Mount(dev_, point, read_only, static_cast<char>(letter));
     }
     ~Drive()
     {
         fs_.Unmount();
-        destroy_file_blockdev(dev_);
+        (partition_ ? destroy_partition_blockdev : destroy_file_blockdev)(dev_);
     }
     std::wstring operator/(const std::wstring& name) const { return root + name; }
 
 private:
     Ext4FileSystem fs_;
     ext4_blockdev* dev_ = nullptr;
+    const bool partition_;
 };
 
 static std::vector<std::wstring> list(const std::wstring& dir)
@@ -688,4 +693,40 @@ TEST_CASE("a link with a block of attributes opens but is not deleted", "[fs][li
                             MOVEFILE_REPLACE_EXISTING));
     CHECK(read_file(d / L"link") == "text");
     CHECK(read_file(d / L"plain") == "plain");
+}
+
+// After a power cut, or while Linux still uses the disk, the last changes are
+// only in the journal. Reading needs them, but read-only must not write them.
+TEST_CASE("read-only shows what is in the journal and writes nothing", "[fs]")
+{
+    TestImage image(L"journal.img", [] { img_write("/img/old.txt", "old"); });
+    std::vector<char> unplugged;
+    image.edit([&] {
+        REQUIRE(ext4_journal_start("/img/") == EOK);
+        for (int i = 0; i < 20; i++)
+            img_write(("/img/late" + std::to_string(i)).c_str(), "late");
+        unplugged = image.bytes();
+        REQUIRE(ext4_journal_stop("/img/") == EOK);
+    });
+    image.poke(0, unplugged.data(), unplugged.size());
+
+    for (bool partition : { false, true }) {
+        CAPTURE(partition);
+        {
+            Drive d(image, true, 0, partition);
+            REQUIRE(d.status == STATUS_SUCCESS);
+            CHECK(read_file(d / L"old.txt") == "old");
+            for (int i = 0; i < 20; i++)
+                CHECK(read_file(d / (L"late" + std::to_wstring(i))) == "late");
+            CHECK_FALSE(exists(d / L"desktop.ini"));
+            CHECK(list(d.root).size() == 22);   // these and "lost+found"
+        }
+        const bool same = image.bytes() == unplugged;   // too long to print
+        CHECK(same);
+    }
+
+    // Allowing writes finishes the work on the disk
+    CHECK(read_file(Drive(image, false) / L"late19") == "late");
+    const bool changed = image.bytes() != unplugged;
+    CHECK(changed);
 }

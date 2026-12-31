@@ -162,22 +162,25 @@ TEST_CASE("partition: a virtual disk with real 4096-byte sectors works", "[block
     destroy_partition_blockdev(dev);
 }
 
-TEST_CASE("partition: read-only refuses writes", "[blockdev][partition]")
+TEST_CASE("partition: read-only never writes to the disk", "[blockdev][partition]")
 {
     TestImage image(L"bd3.img");
     const auto before = image.bytes();
     ext4_blockdev* dev = create_partition_blockdev(image.path.c_str(), true);
     REQUIRE(dev->bdif->open(dev) == EOK);
-    char block[512] = { 'x' };
-    CHECK(dev->bdif->bwrite(dev, block, 0, 1) == EPERM);
-    CHECK(dev->bdif->bread(dev, block, 0, 1) == EOK);
+    char block[2 * 512] = { 'x' };
+    CHECK(dev->bdif->bwrite(dev, block, 5, 1) == EOK);
+    block[0] = 0;
+    CHECK(dev->bdif->bread(dev, block, 4, 2) == EOK);   // it reads back what it wrote
+    CHECK(block[512] == 'x');
+    CHECK(std::equal(block, block + 512, before.data() + 4 * 512));
     destroy_partition_blockdev(dev);
     CHECK(image.bytes() == before);
 }
 
 TEST_CASE("missing files and disks fail to open", "[blockdev]")
 {
-    ext4_blockdev* file = create_file_blockdev("C:/nonexistent/fake.img");
+    ext4_blockdev* file = create_file_blockdev("C:/nonexistent/fake.img", false);
     CHECK(file->bdif->open(file) == EIO);
     destroy_file_blockdev(file);
     ext4_blockdev* disk = create_partition_blockdev(L"\\\\.\\PhysicalDrive99", true);
@@ -221,7 +224,7 @@ TEST_CASE("file_blockdev opens a path with accents", "[blockdev][file]")
 
     char utf8[1024] = {};
     WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, utf8, sizeof(utf8), nullptr, nullptr);
-    struct ext4_blockdev* bdev = create_file_blockdev(utf8);
+    struct ext4_blockdev* bdev = create_file_blockdev(utf8, false);
     REQUIRE(bdev != nullptr);
     CHECK(bdev->bdif->open(bdev) == EOK);
     CHECK(bdev->part_size == 512);

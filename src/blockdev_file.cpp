@@ -15,6 +15,7 @@
 // with this program; if not, see <https://www.gnu.org/licenses/>.
 
 #include "blockdev_file.hpp"
+#include "memory_writes.hpp"
 
 #include <windows.h>
 
@@ -30,6 +31,8 @@ static constexpr uint32_t BLOCK_SIZE = 512;
 
 struct file_blockdev_data {
     FILE* file;
+    bool read_only;
+    MemoryWrites kept;   // only used with read_only
     wchar_t path[1024];
     uint8_t block_buf[BLOCK_SIZE];
     ext4_blockdev_iface iface;
@@ -40,9 +43,9 @@ static int file_open(struct ext4_blockdev* bdev)
 {
     auto* data = static_cast<file_blockdev_data*>(bdev->bdif->p_user);
 
-    data->file = _wfopen(data->path, L"r+b");
+    if (!data->read_only)
+        data->file = _wfopen(data->path, L"r+b");
     if (!data->file) {
-        // Try read-only
         data->file = _wfopen(data->path, L"rb");
         if (!data->file)
             return EIO;
@@ -74,6 +77,7 @@ static int file_bread(struct ext4_blockdev* bdev, void* buf, uint64_t blk_id,
     size_t bytes = static_cast<size_t>(blk_cnt) * BLOCK_SIZE;
     if (fread(buf, 1, bytes, data->file) != bytes)
         return EIO;
+    data->kept.apply(buf, blk_id, blk_cnt);
 
     return EOK;
 }
@@ -82,6 +86,10 @@ static int file_bwrite(struct ext4_blockdev* bdev, const void* buf,
                         uint64_t blk_id, uint32_t blk_cnt)
 {
     auto* data = static_cast<file_blockdev_data*>(bdev->bdif->p_user);
+    if (data->read_only) {
+        data->kept.save(buf, blk_id, blk_cnt);
+        return EOK;
+    }
 
     if (_fseeki64(data->file, static_cast<int64_t>(blk_id) * BLOCK_SIZE, SEEK_SET) != 0)
         return EIO;
@@ -102,10 +110,11 @@ static int file_close(struct ext4_blockdev* bdev)
         fclose(data->file);
         data->file = nullptr;
     }
+    data->kept.clear();
     return EOK;
 }
 
-struct ext4_blockdev* create_file_blockdev(const char* path)
+struct ext4_blockdev* create_file_blockdev(const char* path, bool read_only)
 {
     auto* data = new file_blockdev_data{};
 
@@ -116,6 +125,7 @@ struct ext4_blockdev* create_file_blockdev(const char* path)
                              static_cast<int>(sizeof(data->path) / sizeof(wchar_t))))
         data->path[0] = L'\0';
     data->file = nullptr;
+    data->read_only = read_only;
 
     // Set up the interface
     std::memset(&data->iface, 0, sizeof(data->iface));

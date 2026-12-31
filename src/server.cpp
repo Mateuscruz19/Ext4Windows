@@ -246,7 +246,7 @@ std::string MountManager::MountImage(const std::wstring& image_path,
     }
 
     // Create block device from image file
-    struct ext4_blockdev* bdev = create_file_blockdev(utf8_path.c_str());
+    struct ext4_blockdev* bdev = create_file_blockdev(utf8_path.c_str(), !read_write);
     if (!bdev) {
         return "ERROR Failed to create block device for: " + utf8_path;
     }
@@ -525,7 +525,7 @@ static std::string dispatch_command(MountManager& manager,
 
     // MOUNT protocol: "MOUNT <drive_letter> [RW] <source_path>"
     // The source path comes LAST because it may contain spaces
-    // (e.g. "C:\Users\Mateus Cruz\test.img"). Using getline to
+    // (e.g. "C:\Users\Ana Silva\test.img"). Using getline to
     // read the rest of the line captures the full path.
     //
     // This is like Python's str.split(maxsplit=N) — we split the

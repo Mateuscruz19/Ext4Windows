@@ -24,5 +24,6 @@ extern "C" {
 
 // Creates an ext4_blockdev backed by a file (e.g., a .img file).
 // The caller takes ownership and must call destroy_file_blockdev() when done.
-struct ext4_blockdev* create_file_blockdev(const char* path);
+// With read_only the file never changes: see memory_writes.hpp.
+struct ext4_blockdev* create_file_blockdev(const char* path, bool read_only);
 void destroy_file_blockdev(struct ext4_blockdev* bdev);

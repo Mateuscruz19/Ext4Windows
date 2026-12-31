@@ -71,6 +71,7 @@ add_executable(test_filesystem
     test_filesystem.cpp
     ${CMAKE_SOURCE_DIR}/src/ext4_filesystem.cpp
     ${CMAKE_SOURCE_DIR}/src/blockdev_file.cpp
+    ${CMAKE_SOURCE_DIR}/src/blockdev_partition.cpp
 )
 target_include_directories(test_filesystem PRIVATE ${TEST_INCLUDES})
 target_link_libraries(test_filesystem PRIVATE catch2_main lwext4 WinFsp::WinFsp)

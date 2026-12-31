@@ -56,9 +56,9 @@ public:
     TestImage(const TestImage&) = delete;
     TestImage& operator=(const TestImage&) = delete;
 
-    ext4_blockdev* open() const
+    ext4_blockdev* open(bool read_only = false) const
     {
-        return create_file_blockdev(ext4windows::wide_to_utf8(path.c_str()).c_str());
+        return create_file_blockdev(ext4windows::wide_to_utf8(path.c_str()).c_str(), read_only);
     }
 
     void edit(const std::function<void()>& change) const

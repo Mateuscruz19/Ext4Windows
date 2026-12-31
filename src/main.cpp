@@ -234,7 +234,7 @@ static int run(const wchar_t* image_path, const wchar_t* mount_point,
     printf("  %s", "Mounting...");
     fflush(stdout);
 
-    struct ext4_blockdev* bdev = create_file_blockdev(image_path_utf8);
+    struct ext4_blockdev* bdev = create_file_blockdev(image_path_utf8, read_only);
     if (!bdev) {
         printf("\n\n  %s\n", "Error: could not open the image file.");
         printf("  %s\n", "Is it a valid ext4 image?");
