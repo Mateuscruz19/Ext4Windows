@@ -173,6 +173,14 @@ TEST_CASE("Quit in the tray unmounts and stops the server", "[tray]")
 
 // ---- Inside this program: a manager and an icon without the server around them
 
+// The app only asks when it is not Administrator yet, and on GitHub it always is
+TEST_CASE("another program can be started as Administrator", "[tray]")
+{
+    Sandbox sandbox;
+    ext4windows::start_as_admin(L"reg.exe", L"add \"HKLM\\Some key\" /f");
+    CHECK(sandbox.opened().find("reg.exe add \"HKLM\\Some key\" /f\n") != std::string::npos);
+}
+
 // Messages of the app since this was created
 class Log {
 public:

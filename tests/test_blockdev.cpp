@@ -143,7 +143,8 @@ TEST_CASE("partition: a virtual disk with real 4096-byte sectors works", "[block
     } cleanup{ disk, file };
     if (error == ERROR_SUCCESS)
         error = AttachVirtualDisk(disk, nullptr, ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER, 0, nullptr, nullptr);
-    if (error == ERROR_PRIVILEGE_NOT_HELD || error == ERROR_ACCESS_DENIED)
+    const bool github = GetEnvironmentVariableW(L"GITHUB_ACTIONS", nullptr, 0) != 0;
+    if (!github && (error == ERROR_PRIVILEGE_NOT_HELD || error == ERROR_ACCESS_DENIED))
         SKIP("needs Administrator");
     REQUIRE(error == ERROR_SUCCESS);
 
