@@ -871,7 +871,8 @@ static void InitWebView(HWND hwnd)
                                         std::string lang_val = read_config_value("language");
                                         int lang = 0;
                                         if (!lang_val.empty()) {
-                                            lang = std::stoi(lang_val);
+                                            // atoi gives 0 for text; stoi would throw
+                                            lang = std::atoi(lang_val.c_str());
                                             if (lang < 0 || lang > 7) lang = 0;
                                         }
                                         json += L",\"language\":";

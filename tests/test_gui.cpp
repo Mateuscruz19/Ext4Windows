@@ -636,7 +636,7 @@ TEST_CASE("the program without arguments opens the window", "[gui][window]")
     CHECK(stays_open("language=0\n"));
 }
 
-TEST_CASE("BUG: a language setting that is not a number does not crash", "[gui][window][!shouldfail]")
+TEST_CASE("a language setting that is not a number does not crash", "[gui][window]")
 {
     CHECK(stays_open("language=abc\n"));
 }
