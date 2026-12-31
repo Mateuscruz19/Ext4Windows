@@ -43,7 +43,7 @@
 
 // Windows headers
 #include <windows.h>
-#include <shellapi.h>    // ShellExecuteW — open URLs/files
+#include <shellapi.h>    // ShellExecuteW, SHAppBarMessage
 #include <shlobj.h>      // SHGetKnownFolderPath — AppData path
 #include <commdlg.h>     // GetOpenFileNameW — file dialog
 #include <knownfolders.h>
@@ -57,6 +57,9 @@
 // Docs: https://learn.microsoft.com/en-us/cpp/cppcx/wrl/
 #include <wrl.h>
 #include <WebView2.h>
+#include <dwmapi.h>    // window border color and shadow
+#include <windowsx.h>  // GET_X_LPARAM / GET_Y_LPARAM
+#pragma comment(lib, "dwmapi.lib")
 
 #include <string>
 #include <vector>
@@ -79,6 +82,14 @@ using namespace Microsoft::WRL;
 static HWND g_hwnd = nullptr;                          // Main window handle
 static ICoreWebView2Controller* g_controller = nullptr; // WebView controller
 static ICoreWebView2* g_webview = nullptr;              // WebView instance
+static bool g_active = true;                            // Does our window have focus?
+
+// Navy from the logo (#112551). Also the color of the window frame.
+static const COLORREF COLOR_NAVY = RGB(0x11, 0x25, 0x51);
+
+// Thickness of the frame we draw around the page, in pixels. It is also
+// the area the user grabs to resize the window.
+static const int FRAME = 6;
 
 // ─── Forward declarations ───────────────────────────────────────────
 // We declare these functions here so we can reference them before
@@ -348,6 +359,65 @@ static void post_to_js(const std::wstring& json)
     }
 }
 
+// ─── Custom window frame ─────────────────────────────────────────────
+// The title bar is drawn by the HTML page, so Windows must not draw its
+// own. The window keeps the WS_OVERLAPPEDWINDOW style, which is what
+// makes snapping, the shadow and the minimize animation keep working.
+//
+// Docs: https://learn.microsoft.com/en-us/windows/win32/dwm/customframe
+
+// Fit the browser inside the window, leaving the frame visible around it.
+// The WebView is a child window and swallows the mouse, so without this
+// gap there would be nowhere to grab to resize. Maximized has no frame.
+static void layout_webview(HWND hwnd)
+{
+    if (!g_controller) return;
+    RECT bounds;
+    GetClientRect(hwnd, &bounds);
+    if (!IsZoomed(hwnd)) InflateRect(&bounds, -FRAME, -FRAME);
+    g_controller->put_Bounds(bounds);
+}
+
+// Tell the page how to draw the title bar (focused? maximized?)
+static void post_window_state(HWND hwnd)
+{
+    std::wstring json = L"{\"type\":\"window\",\"maximized\":";
+    json += IsZoomed(hwnd) ? L"true" : L"false";
+    json += L",\"active\":";
+    json += g_active ? L"true" : L"false";
+    json += L"}";
+    post_to_js(json);
+}
+
+// Which part of the frame is under the mouse? Windows uses the answer to
+// pick the resize cursor and to start resizing.
+//
+// Docs: https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest
+static LRESULT hit_test_frame(HWND hwnd, LPARAM lParam)
+{
+    if (IsZoomed(hwnd)) return HTCLIENT;
+
+    RECT w;
+    GetWindowRect(hwnd, &w);
+    const int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+    const int corner = FRAME * 2;  // corners are easier to grab when larger
+
+    const bool on_frame = x < w.left + FRAME || x >= w.right - FRAME ||
+                          y < w.top + FRAME || y >= w.bottom - FRAME;
+    if (!on_frame) return HTCLIENT;
+
+    const bool left = x < w.left + corner, right = x >= w.right - corner;
+    const bool top = y < w.top + corner, bottom = y >= w.bottom - corner;
+
+    if (top && left) return HTTOPLEFT;
+    if (top && right) return HTTOPRIGHT;
+    if (bottom && left) return HTBOTTOMLEFT;
+    if (bottom && right) return HTBOTTOMRIGHT;
+    if (left) return HTLEFT;
+    if (right) return HTRIGHT;
+    return top ? HTTOP : HTBOTTOM;
+}
+
 // ─── Get available drive letters ─────────────────────────────────────
 static std::vector<char> get_free_drives()
 {
@@ -438,6 +508,32 @@ static void OnWebMessageReceived(const std::wstring& message)
         std::wstring json = L"{\"id\":\"" + json_escape(id) +
                             L"\",\"response\":\"" + json_escape(wresp) + L"\"}";
         post_to_js(json);
+        return;
+    }
+
+    // ── Title bar buttons ──
+    // PostMessage queues the request and returns right away. That matters
+    // for closing: it lets this WebView2 callback finish before the
+    // WebView is destroyed.
+    //
+    // Docs: https://learn.microsoft.com/en-us/windows/win32/menurc/wm-syscommand
+    if (cmd == L"GUI_WIN_MIN") {
+        PostMessageW(g_hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        return;
+    }
+    if (cmd == L"GUI_WIN_MAX") {
+        PostMessageW(g_hwnd, WM_SYSCOMMAND,
+                     IsZoomed(g_hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        return;
+    }
+    if (cmd == L"GUI_WIN_CLOSE") {
+        PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+        return;
+    }
+    if (cmd == L"GUI_WIN_DRAG") {
+        // Only used by old WebView2 runtimes (see app-region in gui.html)
+        ReleaseCapture();
+        PostMessageW(g_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
         return;
     }
 
@@ -661,6 +757,34 @@ static void OnWebMessageReceived(const std::wstring& message)
 // Docs: https://learn.microsoft.com/en-us/microsoft-edge/webview2/
 //   get-started/win32
 
+// A file was dropped on the page. JavaScript is not allowed to see its
+// real path, but WebView2 gives us the file object and we can ask it.
+//
+// ComPtr is a smart pointer: it calls Release() by itself when it goes out
+// of scope, like a Python object being freed when nothing refers to it.
+//
+// Docs: https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/
+//   win32/icorewebview2webmessagereceivedeventargs2
+static void OnFileDropped(ICoreWebView2WebMessageReceivedEventArgs* args)
+{
+    ComPtr<ICoreWebView2WebMessageReceivedEventArgs2> args2;
+    ComPtr<ICoreWebView2ObjectCollectionView> objects;
+    ComPtr<IUnknown> item;
+    ComPtr<ICoreWebView2File> file;
+    if (FAILED(args->QueryInterface(IID_PPV_ARGS(&args2))) ||
+        FAILED(args2->get_AdditionalObjects(&objects)) || !objects ||
+        FAILED(objects->GetValueAtIndex(0, &item)) || !item ||
+        FAILED(item.As(&file)))
+        return;
+
+    LPWSTR path = nullptr;
+    if (SUCCEEDED(file->get_Path(&path)) && path) {
+        post_to_js(L"{\"type\":\"file_selected\",\"path\":\"" +
+                   json_escape(path) + L"\"}");
+        CoTaskMemFree(path);
+    }
+}
+
 static void InitWebView(HWND hwnd)
 {
     // Initialize COM (Component Object Model) — Windows' inter-process
@@ -726,9 +850,7 @@ static void InitWebView(HWND hwnd)
                             g_webview->AddRef();
 
                             // Resize the browser to fill the window
-                            RECT bounds;
-                            GetClientRect(hwnd, &bounds);
-                            controller->put_Bounds(bounds);
+                            layout_webview(hwnd);
 
                             // ── Configure the WebView ───────────────
                             // Disable the default context menu and DevTools
@@ -740,6 +862,14 @@ static void InitWebView(HWND hwnd)
                                 settings->put_AreDevToolsEnabled(g_debug ? TRUE : FALSE);
                                 settings->put_IsStatusBarEnabled(FALSE);
                                 settings->put_IsZoomControlEnabled(FALSE);
+
+                                // Let the page mark its title bar with
+                                // "app-region: drag". Windows then treats it
+                                // as a real one: drag, double-click, snap and
+                                // the right-click system menu all work.
+                                ComPtr<ICoreWebView2Settings9> settings9;
+                                if (SUCCEEDED(settings->QueryInterface(IID_PPV_ARGS(&settings9))))
+                                    settings9->put_IsNonClientRegionSupportEnabled(TRUE);
                                 settings->Release();
                             }
 
@@ -754,7 +884,10 @@ static void InitWebView(HWND hwnd)
                                         LPWSTR raw = nullptr;
                                         args->get_WebMessageAsJson(&raw);
                                         if (raw) {
-                                            OnWebMessageReceived(raw);
+                                            if (json_get_string(raw, L"command") == L"GUI_DROP")
+                                                OnFileDropped(args);
+                                            else
+                                                OnWebMessageReceived(raw);
                                             CoTaskMemFree(raw);
                                         }
                                         return S_OK;
@@ -835,6 +968,7 @@ static void InitWebView(HWND hwnd)
 
                                         json += L"}";
                                         post_to_js(json);
+                                        post_window_state(g_hwnd);
 
                                         return S_OK;
                                     }).Get(),
@@ -870,12 +1004,49 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
     case WM_SIZE:
         // When the window is resized, resize the WebView to match.
-        if (g_controller) {
-            RECT bounds;
-            GetClientRect(hwnd, &bounds);
-            g_controller->put_Bounds(bounds);
+        if (wParam != SIZE_MINIMIZED) {
+            layout_webview(hwnd);
+            post_window_state(hwnd);
         }
         return 0;
+
+    case WM_NCCALCSIZE:
+        // Windows asks how much of the window is "client area" (ours to
+        // draw). Returning 0 without changing the rectangle means all of
+        // it, so no standard title bar or border is drawn.
+        //
+        // Docs: https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize
+        if (wParam) {
+            if (IsZoomed(hwnd)) {
+                // A maximized window is made slightly bigger than the
+                // screen to hide its border. Cut that excess off, or the
+                // edges of the page would be off-screen.
+                auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+                const int pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+                InflateRect(&params->rgrc[0],
+                            -(GetSystemMetrics(SM_CXSIZEFRAME) + pad),
+                            -(GetSystemMetrics(SM_CYSIZEFRAME) + pad));
+
+                // Covering every pixel would stop an auto-hidden taskbar
+                // from sliding back in, so leave it one.
+                APPBARDATA bar = {};
+                bar.cbSize = sizeof(bar);
+                if (SHAppBarMessage(ABM_GETSTATE, &bar) & ABS_AUTOHIDE)
+                    params->rgrc[0].bottom -= 1;
+            }
+            return 0;
+        }
+        break;
+
+    case WM_NCHITTEST:
+        return hit_test_frame(hwnd, lParam);
+
+    case WM_NCACTIVATE:
+        // Focus gained or lost. Passing -1 stops Windows from painting its
+        // own title bar over ours, a leftover from the pre-Vista days.
+        g_active = wParam != 0;
+        post_window_state(hwnd);
+        return DefWindowProcW(hwnd, msg, wParam, -1);
 
     case WM_CREATE:
         // Start a timer that fires every 3 seconds to check if the
@@ -923,10 +1094,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
 
     case WM_GETMINMAXINFO: {
-        // Set minimum window size (600x400)
+        // Smallest size where the longest translations still fit
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-        mmi->ptMinTrackSize.x = 700;
-        mmi->ptMinTrackSize.y = 500;
+        mmi->ptMinTrackSize.x = 860;
+        mmi->ptMinTrackSize.y = 620;
         return 0;
     }
     }
@@ -970,20 +1141,23 @@ int gui_main()
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(27, 27, 27));  // Match --bg (#1b1b1b)
+    wc.hbrBackground = CreateSolidBrush(COLOR_NAVY);  // Painted as the window frame
     wc.lpszClassName = L"Ext4WindowsGUI";
 
     // Load the app icon from resources (same icon as the tray)
     wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));  // IDI_APPICON = 1
-    wc.hIconSm = wc.hIcon;
+    // Ask for the exact small size instead of letting Windows shrink the 32 px one
+    wc.hIconSm = static_cast<HICON>(LoadImageW(
+        hInst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
 
     RegisterClassExW(&wc);
 
     // ── Calculate centered window position ──
     int screen_w = GetSystemMetrics(SM_CXSCREEN);
     int screen_h = GetSystemMetrics(SM_CYSCREEN);
-    int win_w = 900;
-    int win_h = 620;
+    int win_w = 1000;
+    int win_h = 700;
     int x = (screen_w - win_w) / 2;
     int y = (screen_h - win_h) / 2;
 
@@ -992,7 +1166,7 @@ int gui_main()
         0,                          // No extended styles
         L"Ext4WindowsGUI",         // Window class name
         L"Ext4Windows",            // Window title
-        WS_OVERLAPPEDWINDOW,       // Standard window with title bar, resize, etc.
+        WS_OVERLAPPEDWINDOW,       // Title bar is removed in WM_NCCALCSIZE
         x, y, win_w, win_h,       // Position and size
         nullptr,                    // No parent window
         nullptr,                    // No menu
@@ -1003,6 +1177,21 @@ int gui_main()
         MessageBoxW(nullptr, L"Failed to create window", L"Error", MB_ICONERROR);
         return 1;
     }
+
+    // Keep the drop shadow, which Windows drops for frameless windows, and
+    // match the thin Windows 11 outline to our frame. Windows 10 does not
+    // know the outline attribute and simply returns an error we can ignore.
+    //
+    // Docs: https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/
+    //   ne-dwmapi-dwmwindowattribute
+    const MARGINS shadow = {0, 0, 1, 0};
+    DwmExtendFrameIntoClientArea(g_hwnd, &shadow);
+    const DWORD BORDER_COLOR = 34;  // DWMWA_BORDER_COLOR (Windows 11 SDK)
+    DwmSetWindowAttribute(g_hwnd, BORDER_COLOR, &COLOR_NAVY, sizeof(COLOR_NAVY));
+
+    // Windows computed the frame while creating the window; make it ask again
+    SetWindowPos(g_hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
 
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);

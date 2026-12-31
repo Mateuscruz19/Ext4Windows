@@ -43,6 +43,12 @@ add_executable(ext4windows
     src/ext4windows.rc
 )
 
+# The GUI page and icon are packed into the .exe by the resource file. CMake
+# does not see that by itself, so list them here to rebuild when they change.
+set_source_files_properties(src/ext4windows.rc PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.html;${CMAKE_CURRENT_SOURCE_DIR}/assets/ext4windows.ico"
+)
+
 target_include_directories(ext4windows PRIVATE src)
 
 target_link_libraries(ext4windows PRIVATE
