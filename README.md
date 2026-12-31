@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/drives.png" alt="The Status page with two mounted images, one read-write and one read-only" width="820">
+  <img src="docs/images/drives.png" alt="The window with two mounted images, one of them with writing on, two Linux partitions and a recent image" width="820">
 </p>
 
 Windows can't read ext4, the file system most Linux distributions use. If you dual boot, your Linux files are on the same computer but you can't get to them from Windows. Ext4Windows mounts the partition as a drive such as `Z:`, and you use it from Explorer or any other program. It also opens ext4 image files and USB disks.
@@ -46,27 +46,33 @@ The window needs the WebView2 Runtime, which comes with Windows 11 and Microsoft
 
 ## Using it
 
-### A partition or USB disk
-
-Open **Scan** and press **Scan disks**. Windows asks for permission, because reading a physical disk needs Administrator. Pick the partition, pick a drive letter and press **Mount**.
+The first time, the window asks where your files are.
 
 <p align="center">
-  <img src="docs/images/disks.png" alt="The Scan page with two Linux partitions, the first one selected and ready to mount" width="820">
+  <img src="docs/images/start.png" alt="The first screen, with a button to find disks and another to open an image file" width="820">
+</p>
+
+### A partition or USB disk
+
+Press **Find disks**. Windows asks for permission, because reading a physical disk needs Administrator. Partitions appear with the name they have in Linux, if they have one. Pick the partition, pick a drive letter and press **Mount**.
+
+<p align="center">
+  <img src="docs/images/disks.png" alt="Two Linux partitions, the first one selected and ready to mount as drive X:" width="820">
 </p>
 
 ### An image file
 
-Drag the file into the window or press **Browse**, then **Mount**. This doesn't need Administrator.
+Drag the file into the window or press **Open image**, then **Mount**. This doesn't need Administrator. The window remembers the last images you opened, and you can clear that list in **Settings**.
 
-<p align="center">
-  <img src="docs/images/images.png" alt="The Mount page with an image file chosen and drive X: ready to mount" width="820">
-</p>
+### Mounted drives
 
-Drives stay mounted after you close the window. The penguin icon next to the clock lists them, and from there you can unmount a drive or quit. **Settings** has the language (English, Portuguese, Spanish, German, French, Chinese, Japanese and Russian), the default mode and starting with Windows.
+Each mounted drive shows its free space and whether writing is on. Double-click one to open it in Explorer, or select it and press **Unmount**.
+
+Drives stay mounted after you close the window. The penguin icon next to the clock lists them, and from there you can unmount a drive or quit. **Settings** has the language (English, Portuguese, Spanish, German, French, Chinese, Japanese and Russian), whether writing starts allowed, and starting with Windows.
 
 ## Before you turn on writing
 
-Drives are read-only unless you choose **Read-write**. Writing to a Linux disk from Windows can damage it if something goes wrong, so keep a backup of anything you can't lose.
+Drives are read-only unless you check **Allow writing**. Writing to a Linux disk from Windows can damage it if something goes wrong, so keep a backup of anything you can't lose.
 
 - Shut Linux down completely first. Don't write to a partition while Linux is hibernated or while WSL or a virtual machine is using it.
 - Unmount the drive before you unplug the disk or restart into Linux.
@@ -128,7 +134,7 @@ For scripts, `mount`, `status` and `scan` accept `--json`, and the exit code is 
 
 **The drive disappeared.** Ejecting it in Explorer unmounts it. `ext4w status` shows what is still mounted.
 
-If none of that helps, [open an issue](https://github.com/Mateuscruz19/Ext4Windows/issues) with your Windows version, the Linux distribution that made the disk and the log. In **Settings**, turn on the detailed log, repeat the problem and press **View logs**. The log has file names from your disk, so read it before posting.
+If none of that helps, [open an issue](https://github.com/Mateuscruz19/Ext4Windows/issues) with your Windows version, the Linux distribution that made the disk and the log. In **Settings**, turn on the detailed log, repeat the problem and press **Open log**. The log has file names from your disk, so read it before posting.
 
 ## How it works
 
