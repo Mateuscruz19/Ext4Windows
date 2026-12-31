@@ -15,6 +15,7 @@
 // with this program; if not, see <https://www.gnu.org/licenses/>.
 
 #include "client.hpp"
+#include "platform.hpp"
 #include "pipe_protocol.hpp"
 #include "partition_scanner.hpp"
 #include "debug_log.hpp"
@@ -59,17 +60,15 @@ bool is_server_running()
 // console and it inherits no handles, so the terminal is free right away.
 bool start_server()
 {
-    wchar_t exe_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-
-    std::wstring cmd = L"\"" + std::wstring(exe_path) + L"\" --server-daemon";
+    const std::wstring exe = ext4windows::exe_path();
+    std::wstring cmd = L"\"" + exe + L"\" --server-daemon";
     if (g_debug)
         cmd += L" --debug";
 
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(exe_path, cmd.data(), nullptr, nullptr, FALSE,
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
                         DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
                         nullptr, nullptr, &si, &pi)) {
         dbg("start_server: CreateProcessW failed err=%lu", GetLastError());
@@ -82,10 +81,9 @@ bool start_server()
 
 // The server answers one client at a time and recreates the pipe in between,
 // so both "busy" and "not found" can be temporary.
-HANDLE connect_to_server()
+HANDLE connect_to_server(bool started)
 {
     const ULONGLONG start = GetTickCount64();
-    bool restarted = false;
     for (;;) {
         HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0,
                                   nullptr, OPEN_EXISTING, 0, nullptr);
@@ -96,10 +94,12 @@ HANDLE connect_to_server()
         ULONGLONG waited = GetTickCount64() - start;
         if (err == ERROR_PIPE_BUSY && waited < 60000)
             WaitNamedPipeW(PIPE_NAME, 1000);
-        else if (err == ERROR_FILE_NOT_FOUND && waited < 5000) {
-            // It was closing when we looked, and now it is gone
-            if (!restarted && !is_server_running())
-                restarted = start_server();
+        else if (err == ERROR_FILE_NOT_FOUND && waited < (started ? 20000u : 5000u)) {
+            // It was closing when we looked, and now it is gone. When we have
+            // just started one, it is only slow: another would wait in line
+            // and take over after a quit.
+            if (!started && !is_server_running())
+                started = start_server();
             Sleep(50);
         }
         else {
@@ -116,12 +116,13 @@ int request(const std::string& command, std::string& reply)
         print_error("path is too long");
         return EXIT_FAILED;
     }
-    if (!is_server_running() && !start_server()) {
+    const bool start = !is_server_running();
+    if (start && !start_server()) {
         print_error("could not start the background server");
         return EXIT_NO_SERVER;
     }
 
-    HANDLE pipe = connect_to_server();
+    HANDLE pipe = connect_to_server(start);
     if (pipe == INVALID_HANDLE_VALUE) {
         print_error("the background server is not answering");
         return EXIT_NO_SERVER;

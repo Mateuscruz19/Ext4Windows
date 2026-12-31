@@ -408,6 +408,25 @@ TEST_CASE("a command right after quit starts a new server", "[cli-run]")
     CHECK(has(ext4w(L"status"), "again.img"));
 }
 
+// A second one waited in line and took over after quit
+TEST_CASE("a server that opens slowly is started only once", "[cli-run]")
+{
+    Sandbox sandbox;
+    const auto script = sandbox.folder / L"slow.cmd";
+    std::ofstream(script) << "@echo off\necho started>> \"%~dp0starts.txt\"\n"
+                             "ping -n 2 127.0.0.1 >nul\n"   // about one second
+                          << "start \"\" /b \"" << std::filesystem::path(test_folder()).string()
+                          << "ext4w_test.exe\" %*\n";
+    TestImage image(L"slow.img");
+    {
+        Setting exe(L"EXT4W_TEST_EXE", script.wstring());
+        CHECK(ext4w(L"mount " + quoted(image)).code == 0);
+    }
+    CHECK(text_of(sandbox.folder / L"starts.txt") == "started\n");
+    CHECK(ext4w(L"quit").out == "Background server stopped.\n");
+    CHECK(ext4w(L"quit").out == "The background server is not running.\n");
+}
+
 // An old Visual C++ library on the computer crashed the program (issue 7)
 TEST_CASE("the programs need no Visual C++ library", "[cli-run]")
 {
