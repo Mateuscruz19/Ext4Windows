@@ -244,6 +244,11 @@ std::string MountManager::MountImage(const std::wstring& image_path,
             return "ERROR This filesystem uses a feature that this build "
                    "cannot safely write. Mount it read-only instead.";
         char msg[256];
+        if (status == STATUS_OBJECT_NAME_COLLISION) {
+            snprintf(msg, sizeof(msg), "ERROR Drive %c: is already in use",
+                     static_cast<char>(drive_letter));
+            return msg;
+        }
         snprintf(msg, sizeof(msg),
                  "ERROR Mount failed on %c: (status=0x%08lX)",
                  static_cast<char>(drive_letter), status);
@@ -328,6 +333,11 @@ std::string MountManager::MountPartition(const std::wstring& device_path,
             return "ERROR This filesystem uses a feature that this build "
                    "cannot safely write. Mount it read-only instead.";
         char msg[256];
+        if (status == STATUS_OBJECT_NAME_COLLISION) {
+            snprintf(msg, sizeof(msg), "ERROR Drive %c: is already in use",
+                     static_cast<char>(drive_letter));
+            return msg;
+        }
         snprintf(msg, sizeof(msg),
                  "ERROR Mount failed on %c: (status=0x%08lX)",
                  static_cast<char>(drive_letter), status);

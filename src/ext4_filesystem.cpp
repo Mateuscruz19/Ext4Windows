@@ -189,6 +189,14 @@ Ext4FileSystem::~Ext4FileSystem()
 NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_point,
                                 bool read_only, char instance_id)
 {
+    // As Administrator, WinFsp mounts over a drive that exists and hides it,
+    // even C:. GetLogicalDrives has one bit per letter: A is bit 0, B is bit 1.
+    // Docs: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives
+    if (GetLogicalDrives() & (1u << (towupper(mount_point[0]) - L'A'))) {
+        dbg("Mount: drive '%ls' is already in use", mount_point);
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+
     bdev_ = bdev;
     read_only_ = read_only;
 

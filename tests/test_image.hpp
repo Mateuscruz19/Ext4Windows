@@ -155,6 +155,29 @@ inline wchar_t free_drive_letter()
     return 0;
 }
 
+// A drive letter that another program uses: a second name for a folder
+class UsedLetter {
+public:
+    const wchar_t letter = free_drive_letter();
+    UsedLetter()
+    {
+        wchar_t temp[MAX_PATH] = {};
+        REQUIRE(GetTempPathW(MAX_PATH, temp) != 0);
+        folder_ = temp;
+        REQUIRE(DefineDosDeviceW(0, name_, folder_.c_str()));
+    }
+    ~UsedLetter()
+    {
+        DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE, name_, folder_.c_str());
+    }
+    UsedLetter(const UsedLetter&) = delete;
+    UsedLetter& operator=(const UsedLetter&) = delete;
+
+private:
+    const wchar_t name_[3] = { letter, L':', 0 };
+    std::wstring folder_;
+};
+
 inline bool write_file(const std::wstring& path, const std::string& text,
                        DWORD how = CREATE_ALWAYS)
 {

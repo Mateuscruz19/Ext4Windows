@@ -374,7 +374,8 @@ TEST_CASE("a file that is not ext4 is refused", "[fs]")
 TEST_CASE("a drive letter in use is refused and the image stays usable", "[fs]")
 {
     TestImage image(L"busy.img");
-    CHECK(Drive(image, false, L'C').status != STATUS_SUCCESS);
+    UsedLetter used;
+    CHECK(Drive(image, false, used.letter).status == STATUS_OBJECT_NAME_COLLISION);
     CHECK(Drive(image, false).status == STATUS_SUCCESS);
 }
 

@@ -191,6 +191,21 @@ TEST_CASE("the server refuses bad requests and keeps running", "[cli-run]")
     CHECK(ask_server("STATUS") == "OK No active mounts");
 }
 
+// As Administrator this once mounted over the drive and hid it, even C:
+TEST_CASE("the server never mounts over a drive that exists", "[cli-run]")
+{
+    Sandbox sandbox;
+    TestImage image(L"over.img");
+    UsedLetter used;
+    const std::string drive(1, static_cast<char>(used.letter));
+    const std::string path = ext4windows::wide_to_utf8(image.path.c_str());
+    ext4w(L"mount C:\\does\\not\\exist.img");   // starts it
+    CHECK(ask_server("MOUNT " + drive + " RO " + path) == "ERROR Drive " + drive + ": is already in use");
+    CHECK(ask_server("MOUNT_PARTITION " + drive + " RO \\\\?\\" + path) ==
+          "ERROR Drive " + drive + ": is already in use");
+    CHECK(ask_server("STATUS") == "OK No active mounts");
+}
+
 // ============================================================
 //  Partitions. Image files stand in for them, and the copy of the program
 //  that would be Administrator runs without a prompt (see platform.hpp).
