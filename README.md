@@ -89,7 +89,7 @@ Files you create from Windows get the owner and permissions of the folder they a
 | Files over 4 GB | Yes |
 | Several drives at once | Yes |
 | Disks with 4096-byte sectors | Yes, tested on virtual disks only |
-| Symbolic links | Listed as empty files, and they don't open |
+| Symbolic links | Yes, except creating new ones from Windows |
 | Images of a whole disk, with a partition table inside | No. The image has to be of the ext4 partition itself |
 | File systems made with `encrypt`, `casefold` or `inline_data` | No |
 | LUKS, LVM, Btrfs, XFS | No |

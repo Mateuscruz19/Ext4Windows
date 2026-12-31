@@ -23,6 +23,7 @@
 extern "C" {
 #include <ext4.h>
 #include <ext4_blockdev.h>
+#include <ext4_inode.h>
 #include <ext4_misc.h>
 #include <ext4_super.h>
 }
@@ -47,6 +48,7 @@ constexpr NTSTATUS EXT4W_STATUS_WINFSP_MISSING =
 struct Ext4FileContext {
     std::wstring path;
     bool is_directory;
+    bool is_link;        // A symbolic link, opened itself instead of its target
     bool closed;         // Set by OnCleanup+delete; OnClose just frees memory
     ext4_file file;      // Used for files
     ext4_dir dir;        // Used for directories
@@ -117,6 +119,13 @@ private:
     static NTSTATUS NTAPI OnCanDelete(FSP_FILE_SYSTEM* FileSystem,
         PVOID FileContext, PWSTR FileName);
 
+    static NTSTATUS NTAPI OnGetReparsePoint(FSP_FILE_SYSTEM* FileSystem,
+        PVOID FileContext, PWSTR FileName, PVOID Buffer, PSIZE_T PSize);
+
+    static NTSTATUS NTAPI OnResolveReparsePoints(FSP_FILE_SYSTEM* FileSystem,
+        PWSTR FileName, UINT32 ReparsePointIndex, BOOLEAN ResolveLastPathComponent,
+        PIO_STATUS_BLOCK PIoStatus, PVOID Buffer, PSIZE_T PSize);
+
     static NTSTATUS NTAPI OnRename(FSP_FILE_SYSTEM* FileSystem,
         PVOID FileContext, PWSTR FileName, PWSTR NewFileName,
         BOOLEAN ReplaceIfExists);
@@ -131,6 +140,12 @@ private:
     static Ext4FileSystem* GetSelf(FSP_FILE_SYSTEM* FileSystem);
     NTSTATUS FillFileInfo(const char* path, FSP_FSCTL_FILE_INFO* FileInfo);
     std::string ToExt4Path(const wchar_t* win_path);
+
+    // Symbolic links. The caller must hold global_ext4_mutex().
+    std::string FollowLink(const std::string& link);
+    bool LeadsToDirectory(std::string path);
+    static NTSTATUS LinkData(FSP_FILE_SYSTEM* FileSystem, PVOID Context,
+        PWSTR FileName, BOOLEAN IsDirectory, PVOID Buffer, PSIZE_T PSize);
 
     FSP_FILE_SYSTEM* fs_ = nullptr;
     FSP_FILE_SYSTEM_INTERFACE iface_ = {};

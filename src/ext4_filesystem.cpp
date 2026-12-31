@@ -96,6 +96,65 @@ std::string parent_path_for(const std::string& path,
     return path.substr(0, separator);
 }
 
+// Linux gives up after 40 links, which also ends links that go in circles
+constexpr int MAX_LINKS = 40;
+
+bool is_link(const std::string& path)
+{
+    uint32_t mode = 0;
+    return ext4_mode_get(path.c_str(), &mode) == EOK &&
+           (mode & EXT4_INODE_MODE_TYPE_MASK) == EXT4_INODE_MODE_SOFTLINK;
+}
+
+// A target shorter than 60 bytes is kept inside the inode, where other files
+// have their block numbers.
+// Docs: https://www.kernel.org/doc/html/latest/filesystems/ext4/dynamic.html#symbolic-links
+bool short_link(const std::string& path, ext4_sblock*& sb, ext4_inode& inode)
+{
+    uint32_t number = 0;
+    return is_link(path) && ext4_get_sblock(path.c_str(), &sb) == EOK &&
+           ext4_raw_inode_fill(path.c_str(), &number, &inode) == EOK &&
+           ext4_inode_get_size(sb, &inode) < sizeof(inode.blocks) &&
+           !ext4_inode_has_flag(&inode, EXT4_INODE_FLAG_EXTENTS);
+}
+
+// The text of a link, empty if it cannot be read
+std::string read_link(const std::string& path)
+{
+    ext4_sblock* sb = nullptr;
+    ext4_inode inode = {};
+    if (short_link(path, sb, inode))
+        return std::string(reinterpret_cast<const char*>(inode.blocks),
+                           static_cast<size_t>(ext4_inode_get_size(sb, &inode)));
+    char text[4096];   // the longest path Linux accepts
+    size_t length = 0;
+    if (ext4_readlink(path.c_str(), text, sizeof(text), &length) != EOK)
+        return "";
+    return std::string(text, length);
+}
+
+// When a short link also has a block, for its extended attributes, lwext4
+// takes the text for block numbers and would free blocks of other files.
+bool can_remove(const std::string& path)
+{
+    ext4_sblock* sb = nullptr;
+    ext4_inode inode = {};
+    return !short_link(path, sb, inode) || ext4_inode_get_blocks_count(sb, &inode) == 0;
+}
+
+// Put the parts of "a/b/c" in front of the ones still to be visited
+void push_parts(std::vector<std::string>& pending, const std::string& path)
+{
+    size_t end = path.size();
+    while (end > 0) {
+        const size_t slash = path.rfind('/', end - 1);
+        const size_t start = slash == std::string::npos ? 0 : slash + 1;
+        if (end > start)
+            pending.push_back(path.substr(start, end - start));
+        end = slash == std::string::npos ? 0 : slash;
+    }
+}
+
 bool inherit_created_metadata(const std::string& path,
                               const std::string& mount_point,
                               bool is_directory)
@@ -154,6 +213,101 @@ std::string Ext4FileSystem::ToExt4Path(const wchar_t* win_path)
     return ext4windows::to_ext4_path(win_path, mount_point_);
 }
 
+// Where a link points to, one step: the target may be another link. Returns an
+// empty string for a link that cannot be read or goes in circles. A target
+// that does not exist is returned anyway, so Windows can say what is missing.
+std::string Ext4FileSystem::FollowLink(const std::string& link)
+{
+    std::string target = read_link(link);
+    if (target.empty())
+        return "";
+    std::string at = target[0] == '/' ? mount_point_ : parent_path_for(link, mount_point_);
+    std::vector<std::string> pending;   // the last one is the next to visit
+    push_parts(pending, target);
+
+    int links = 0;
+    while (!pending.empty()) {
+        const std::string name = pending.back();
+        pending.pop_back();
+        if (name == ".")
+            continue;
+        if (name == "..") {
+            at = parent_path_for(at, mount_point_);
+            continue;
+        }
+        const std::string next = at + (at.back() == '/' ? "" : "/") + name;
+        // Only a link in the middle of the path has to be followed here
+        if (pending.empty() || !is_link(next)) {
+            at = next;
+            continue;
+        }
+        target = read_link(next);
+        if (target.empty() || ++links > MAX_LINKS)
+            return "";
+        if (target[0] == '/')
+            at = mount_point_;
+        push_parts(pending, target);
+    }
+    return at;
+}
+
+// Windows needs to know if a link is to a file or to a folder
+bool Ext4FileSystem::LeadsToDirectory(std::string path)
+{
+    for (int links = 0; links <= MAX_LINKS && !path.empty(); links++) {
+        uint32_t mode = 0;
+        if (ext4_mode_get(path.c_str(), &mode) != EOK)
+            return false;
+        if ((mode & EXT4_INODE_MODE_TYPE_MASK) != EXT4_INODE_MODE_SOFTLINK)
+            return (mode & EXT4_INODE_MODE_TYPE_MASK) == EXT4_INODE_MODE_DIRECTORY;
+        path = FollowLink(path);
+    }
+    return false;
+}
+
+// Describe a link the way Windows stores its own symbolic links. The target
+// always starts at the root of this drive, so a link cannot leave it.
+// Docs: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_reparse_data_buffer
+NTSTATUS Ext4FileSystem::LinkData(FSP_FILE_SYSTEM* FileSystem, PVOID,
+    PWSTR FileName, BOOLEAN, PVOID Buffer, PSIZE_T PSize)
+{
+    auto* self = GetSelf(FileSystem);
+    const std::string path = self->ToExt4Path(FileName);
+    if (!is_link(path))
+        return STATUS_NOT_A_REPARSE_POINT;
+    if (!Buffer)   // WinFsp only wants to know if it is a link
+        return STATUS_SUCCESS;
+
+    const std::string found = self->FollowLink(path);
+    if (found.empty())
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    std::wstring target = ext4windows::utf8_to_wide(
+        ("/" + found.substr(self->mount_point_.size())).c_str());
+    std::replace(target.begin(), target.end(), L'/', L'\\');
+
+    const size_t bytes = target.size() * sizeof(wchar_t);
+    const size_t names = offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer);
+    const size_t size = names + 2 * bytes;
+    if (size > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
+        return STATUS_NAME_TOO_LONG;
+    if (size > *PSize)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    auto* data = static_cast<REPARSE_DATA_BUFFER*>(Buffer);
+    std::memset(data, 0, names);
+    data->ReparseTag = IO_REPARSE_TAG_SYMLINK;
+    data->ReparseDataLength = static_cast<USHORT>(size - REPARSE_DATA_BUFFER_HEADER_SIZE);
+    auto& link = data->SymbolicLinkReparseBuffer;
+    link.Flags = SYMLINK_FLAG_RELATIVE;
+    // The name Windows follows, then the same name to show to people
+    link.SubstituteNameLength = link.PrintNameLength = static_cast<USHORT>(bytes);
+    link.PrintNameOffset = static_cast<USHORT>(bytes);
+    std::memcpy(link.PathBuffer, target.data(), bytes);
+    std::memcpy(link.PathBuffer + target.size(), target.data(), bytes);
+    *PSize = size;
+    return STATUS_SUCCESS;
+}
+
 Ext4FileSystem* Ext4FileSystem::GetSelf(FSP_FILE_SYSTEM* FileSystem)
 {
     return static_cast<Ext4FileSystem*>(FileSystem->UserContext);
@@ -177,6 +331,8 @@ Ext4FileSystem::Ext4FileSystem()
     iface_.SetBasicInfo = &Ext4FileSystem::OnSetBasicInfo;
     iface_.SetFileSize = &Ext4FileSystem::OnSetFileSize;
     iface_.CanDelete = &Ext4FileSystem::OnCanDelete;
+    iface_.GetReparsePoint = &Ext4FileSystem::OnGetReparsePoint;
+    iface_.ResolveReparsePoints = &Ext4FileSystem::OnResolveReparsePoints;
     iface_.Rename = &Ext4FileSystem::OnRename;
     iface_.Flush = &Ext4FileSystem::OnFlush;
     iface_.Cleanup = &Ext4FileSystem::OnCleanup;
@@ -363,6 +519,7 @@ NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_
     volume_params.CasePreservedNames = TRUE;
     volume_params.UnicodeOnDisk = TRUE;
     volume_params.PersistentAcls = TRUE;
+    volume_params.ReparsePoints = TRUE;   // symbolic links
     volume_params.ReadOnlyVolume = read_only ? TRUE : FALSE;
     // Removed PostCleanupWhenModifiedOnly and PostDispositionWhenNecessaryOnly
     // as they caused duplicate OnClose calls from WinFsp internal threads.
@@ -507,8 +664,11 @@ NTSTATUS Ext4FileSystem::FillFileInfo(const char* path,
     std::memset(&f, 0, sizeof(f));
 
     bool is_directory = false;
-    int rc = ext4_fopen(&f, path, "rb");
-    if (rc == EOK) {
+    const bool link = is_link(path);
+    int rc = link ? EOK : ext4_fopen(&f, path, "rb");
+    if (link) {
+        is_directory = LeadsToDirectory(path);
+    } else if (rc == EOK) {
         // It's a file
         FileInfo->FileAttributes = FILE_ATTRIBUTE_NORMAL;
         FileInfo->FileSize = ext4_fsize(&f);
@@ -554,6 +714,10 @@ NTSTATUS Ext4FileSystem::FillFileInfo(const char* path,
     const char* slash = strrchr(path, '/');
     FileInfo->FileAttributes = ext4windows::ext4_mode_to_win_attributes(
         mode, is_directory, slash ? slash + 1 : path);
+    if (link) {
+        FileInfo->FileAttributes &= ~FILE_ATTRIBUTE_NORMAL;   // only valid alone
+        FileInfo->FileAttributes |= FILE_ATTRIBUTE_REPARSE_POINT;
+    }
 
     // Read timestamps from ext4 (POSIX seconds → Windows FILETIME)
     uint32_t atime = 0, mtime = 0, ctime = 0, crtime = 0;
@@ -572,7 +736,7 @@ NTSTATUS Ext4FileSystem::FillFileInfo(const char* path,
     FileInfo->ChangeTime     = ext4windows::posix_to_windows_filetime(ctime);   // ext4 ctime → Windows change time
     FileInfo->IndexNumber = 0;
     FileInfo->HardLinks = 1;
-    FileInfo->ReparseTag = 0;
+    FileInfo->ReparseTag = link ? IO_REPARSE_TAG_SYMLINK : 0;
 
     return STATUS_SUCCESS;
 }
@@ -593,7 +757,10 @@ NTSTATUS NTAPI Ext4FileSystem::OnGetSecurityByName(FSP_FILE_SYSTEM* FileSystem,
 
     NTSTATUS status = self->FillFileInfo(path.c_str(), &file_info);
     if (!NT_SUCCESS(status)) {
-
+        // The path may go through a link. Tell Windows which part it is.
+        if (FspFileSystemFindReparsePoint(FileSystem, &Ext4FileSystem::LinkData,
+                                          nullptr, FileName, PFileAttributes))
+            return STATUS_REPARSE;
         return status;
     }
 
@@ -854,35 +1021,17 @@ NTSTATUS NTAPI Ext4FileSystem::OnOpen(FSP_FILE_SYSTEM* FileSystem,
     std::string path = self->ToExt4Path(FileName);
     dbg("Open: '%s'", path.c_str());
 
-    // Check if the path exists by trying to open as directory, then as file.
-    // We don't keep the handle open — handles are opened per-operation
-    // in OnRead/OnWrite/OnReadDirectory to avoid leak from WinFsp
-    // sending mismatched Close calls.
-    bool is_dir = false;
-    {
-        ext4_dir d;
-        std::memset(&d, 0, sizeof(d));
-        if (ext4_dir_open(&d, path.c_str()) == EOK) {
-            is_dir = true;
-            ext4_dir_close(&d);
-        } else {
-            ext4_file f;
-            std::memset(&f, 0, sizeof(f));
-            int rc = ext4_fopen(&f, path.c_str(), "rb");
-            if (rc != EOK) {
-                return STATUS_OBJECT_NAME_NOT_FOUND;
-            }
-            ext4_fclose(&f);
-        }
-    }
-
+    // This also checks that the path exists. No handle stays open: they are
+    // opened per operation in OnRead/OnWrite/OnReadDirectory, to avoid a leak
+    // from WinFsp sending mismatched Close calls.
     NTSTATUS status = self->FillFileInfo(path.c_str(), FileInfo);
     if (!NT_SUCCESS(status))
         return status;
 
     auto* ctx = new Ext4FileContext{};
     ctx->path.assign(FileName);
-    ctx->is_directory = is_dir;
+    ctx->is_directory = (FileInfo->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    ctx->is_link = (FileInfo->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
     std::memset(&ctx->file, 0, sizeof(ctx->file));
     std::memset(&ctx->dir, 0, sizeof(ctx->dir));
 
@@ -1231,9 +1380,12 @@ NTSTATUS NTAPI Ext4FileSystem::OnCanDelete(FSP_FILE_SYSTEM* FileSystem,
     if (!ctx) return STATUS_INVALID_HANDLE;
     dbg("CanDelete: '%ls' is_dir=%d", ctx->path.c_str(), (int)ctx->is_directory);
 
-    if (ctx->is_directory) {
-        std::string path = self->ToExt4Path(ctx->path.c_str());
+    std::string path = self->ToExt4Path(ctx->path.c_str());
+    if (!can_remove(path))
+        return STATUS_ACCESS_DENIED;
 
+    // Deleting a link to a folder does not touch what is in the folder
+    if (ctx->is_directory && !ctx->is_link) {
         // Check if directory is empty
         ext4_dir d;
         std::memset(&d, 0, sizeof(d));
@@ -1263,6 +1415,26 @@ NTSTATUS NTAPI Ext4FileSystem::OnCanDelete(FSP_FILE_SYSTEM* FileSystem,
     }
 
     return STATUS_SUCCESS;
+}
+
+// Windows asks what a link that it has open points to
+NTSTATUS NTAPI Ext4FileSystem::OnGetReparsePoint(FSP_FILE_SYSTEM* FileSystem,
+    PVOID FileContext, PWSTR FileName, PVOID Buffer, PSIZE_T PSize)
+{
+    std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
+    return LinkData(FileSystem, FileContext, FileName, FALSE, Buffer, PSize);
+}
+
+// Windows asks for the real path of something reached through links
+NTSTATUS NTAPI Ext4FileSystem::OnResolveReparsePoints(FSP_FILE_SYSTEM* FileSystem,
+    PWSTR FileName, UINT32 ReparsePointIndex, BOOLEAN ResolveLastPathComponent,
+    PIO_STATUS_BLOCK PIoStatus, PVOID Buffer, PSIZE_T PSize)
+{
+    std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
+    dbg("ResolveReparsePoints: '%ls'", FileName);
+    return FspFileSystemResolveReparsePoints(FileSystem, &Ext4FileSystem::LinkData,
+        nullptr, FileName, ReparsePointIndex, ResolveLastPathComponent,
+        PIoStatus, Buffer, PSize);
 }
 
 NTSTATUS NTAPI Ext4FileSystem::OnRename(FSP_FILE_SYSTEM* FileSystem,
@@ -1298,7 +1470,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnRename(FSP_FILE_SYSTEM* FileSystem,
         const bool over_folder = ext4_dir_open(&d, new_path.c_str()) == EOK;
         if (over_folder)
             ext4_dir_close(&d);
-        if (over_folder || (ctx && ctx->is_directory))
+        if (over_folder || (ctx && ctx->is_directory) || !can_remove(new_path))
             return STATUS_ACCESS_DENIED;
     }
 
@@ -1369,7 +1541,7 @@ VOID NTAPI Ext4FileSystem::OnCleanup(FSP_FILE_SYSTEM* FileSystem,
     // No ext4 handles to close — we don't keep them open.
     // Do NOT delete ctx here — OnClose will be called next by WinFsp.
     if (Flags & FspCleanupDelete) {
-        if (ctx->is_directory)
+        if (ctx->is_directory && !ctx->is_link)
             ext4_dir_rm(path.c_str());
         else
             ext4_fremove(path.c_str());

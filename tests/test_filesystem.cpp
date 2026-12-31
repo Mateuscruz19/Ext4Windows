@@ -21,6 +21,7 @@
 #include "ext4_filesystem.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <memory>
 #include <set>
 
@@ -508,4 +509,183 @@ TEST_CASE("growing by many blocks and writing past the end leave zeros", "[fs]")
     CHECK(WriteFile(h, "end", 3, &done, nullptr));
     CloseHandle(h);
     CHECK(read_file(d / L"a.txt") == std::string(5000, 'x') + std::string(15000, '\0') + "end");
+}
+
+// --- Symbolic links ---
+
+static void img_link(const char* path, const std::string& target)
+{
+    REQUIRE(ext4_fsymlink(target.c_str(), path) == EOK);
+}
+
+static DWORD attributes(const std::wstring& path) { return GetFileAttributesW(path.c_str()); }
+
+// "/img/home/docs/a.txt" says "text" and "/img/home/docs/sub" is a folder
+static void img_docs()
+{
+    REQUIRE(ext4_dir_mk("/img/home") == EOK);
+    REQUIRE(ext4_dir_mk("/img/home/docs") == EOK);
+    REQUIRE(ext4_dir_mk("/img/home/docs/sub") == EOK);
+    img_write("/img/home/docs/a.txt", "text");
+}
+
+TEST_CASE("a link to a file opens the file", "[fs][links]")
+{
+    const std::string long_name(100, 'n');   // longer names are stored elsewhere
+    TestImage image(L"links.img", [&] {
+        img_docs();
+        img_write(("/img/" + long_name).c_str(), "long");
+        img_write("/img/home/caf\xC3\xA9", "accent");
+        img_link("/img/home/docs/relative", "a.txt");
+        img_link("/img/home/up", "../home/docs/a.txt");
+        img_link("/img/absolute", "/home/docs/a.txt");
+        img_link("/img/dots", "./home/./docs//a.txt");
+        img_link("/img/above", "../../../home/docs/a.txt");   // the root has no parent
+        img_link("/img/chain", "home/up");
+        img_link("/img/long", long_name);
+        img_link("/img/accent", "home/caf\xC3\xA9");
+    });
+    for (bool read_only : { true, false }) {
+        Drive d(image, read_only);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        for (const wchar_t* name : { L"home\\docs\\relative", L"home\\up", L"absolute",
+                                     L"dots", L"above", L"chain" }) {
+            CAPTURE(name, read_only);
+            CHECK(read_file(d / name) == "text");
+            CHECK(attributes(d / name) == FILE_ATTRIBUTE_REPARSE_POINT);
+        }
+        CHECK(read_file(d / L"long") == "long");
+        CHECK(read_file(d / L"accent") == "accent");
+        CHECK(std::filesystem::read_symlink(d / L"absolute") == L"\\home\\docs\\a.txt");
+    }
+}
+
+TEST_CASE("a link to a folder works as a folder", "[fs][links]")
+{
+    TestImage image(L"folderlinks.img", [] {
+        img_docs();
+        img_link("/img/docs", "home/docs");
+        img_link("/img/again", "/docs");
+        img_link("/img/home/root", "/");
+        img_link("/img/home/docs/here", ".");
+        img_link("/img/through", "docs/a.txt");
+        // Linux goes to the real folder first, and only then to its parent
+        img_link("/img/parent", "docs/../docs/a.txt");
+    });
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    for (const wchar_t* name : { L"docs", L"again", L"home\\root", L"home\\docs\\here" }) {
+        CAPTURE(name);
+        CHECK(attributes(d / name) ==
+              (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY));
+    }
+    CHECK(list(d / L"docs") == std::vector<std::wstring>{ L"a.txt", L"here", L"sub" });
+    CHECK(list(d / L"again").size() == 3);
+    CHECK(list(d / L"home\\root").size() == list(d.root).size());
+    CHECK(read_file(d / L"docs\\a.txt") == "text");
+    CHECK(read_file(d / L"home\\docs\\here\\here\\a.txt") == "text");
+    CHECK(read_file(d / L"home\\root\\docs\\a.txt") == "text");
+    CHECK(read_file(d / L"through") == "text");
+    CHECK(read_file(d / L"parent") == "text");
+    CHECK_FALSE(exists(d / L"docs\\missing"));
+
+    // Everything done inside happens in the real folder
+    CHECK(write_file(d / L"docs\\new.txt", "new"));
+    CHECK(read_file(d / L"home\\docs\\new.txt") == "new");
+    CHECK(MoveFileW((d / L"docs\\new.txt").c_str(), (d / L"again\\sub\\moved.txt").c_str()));
+    CHECK(read_file(d / L"home\\docs\\sub\\moved.txt") == "new");
+    CHECK(CreateDirectoryW((d / L"docs\\made").c_str(), nullptr));
+    CHECK(attributes(d / L"home\\docs\\made") == FILE_ATTRIBUTE_DIRECTORY);
+}
+
+TEST_CASE("writing to a link changes the file it points to", "[fs][links]")
+{
+    TestImage image(L"writelink.img", [] {
+        img_docs();
+        img_link("/img/link", "home/docs/a.txt");
+    });
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(write_file(d / L"link", "changed"));
+    CHECK(write_file(d / L"link", "+more", OPEN_ALWAYS));
+    CHECK(read_file(d / L"home\\docs\\a.txt") == "changed+more");
+    CHECK((attributes(d / L"link") & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
+}
+
+TEST_CASE("broken links are listed but do not open", "[fs][links]")
+{
+    TestImage image(L"broken.img", [] {
+        img_docs();
+        img_link("/img/gone", "nothing/here");
+        img_link("/img/self", "self");
+        img_link("/img/one", "two/x");
+        img_link("/img/two", "one/x");
+    });
+    Drive d(image, true);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(list(d.root).size() == 6);   // these, "home" and "lost+found"
+    for (const wchar_t* name : { L"gone", L"self", L"one", L"two" }) {
+        CAPTURE(name);
+        CHECK(attributes(d / name) == FILE_ATTRIBUTE_REPARSE_POINT);
+        CHECK(read_file(d / name) == "<cannot open>");
+    }
+}
+
+TEST_CASE("deleting or moving a link leaves the target alone", "[fs][links]")
+{
+    const std::string long_target = "/home/docs/" + std::string(30, '.') + "/../a.txt" +
+                                    std::string(40, 'x');
+    TestImage image(L"deletelink.img", [&] {
+        img_docs();
+        REQUIRE(ext4_dir_mk("/img/trash") == EOK);
+        img_link("/img/trash/file", "../home/docs/a.txt");
+        img_link("/img/trash/folder", "/home/docs");
+        img_link("/img/trash/long", long_target);
+        img_link("/img/file", "home/docs/a.txt");
+        img_link("/img/folder", "home/docs");
+        img_link("/img/old", "/home/docs/a.txt");
+        img_link("/img/replaced", "/home/docs/a.txt");
+        img_write("/img/plain", "plain");
+    });
+    {
+        Drive d(image, false);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        CHECK(DeleteFileW((d / L"file").c_str()));
+        CHECK(RemoveDirectoryW((d / L"folder").c_str()));
+        CHECK(MoveFileW((d / L"old").c_str(), (d / L"new").c_str()));
+        CHECK(MoveFileExW((d / L"plain").c_str(), (d / L"replaced").c_str(),
+                          MOVEFILE_REPLACE_EXISTING));
+        std::error_code error;
+        CHECK(std::filesystem::remove_all(d / L"trash", error) == 4);
+        CHECK_FALSE(error);
+    }
+    Drive d(image, true);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(list(d.root) ==
+          std::vector<std::wstring>{ L"home", L"lost+found", L"new", L"replaced" });
+    CHECK(read_file(d / L"home\\docs\\a.txt") == "text");
+    CHECK(exists(d / L"home\\docs\\sub"));
+    CHECK(read_file(d / L"new") == "text");
+    CHECK(read_file(d / L"replaced") == "plain");
+}
+
+// lwext4 takes the text of such a link for block numbers and would free them
+TEST_CASE("a link with a block of attributes opens but is not deleted", "[fs][links]")
+{
+    const std::string value(2000, 'v');
+    TestImage image(L"attrlink.img", [&] {
+        img_docs();
+        img_link("/img/link", "home/docs/a.txt");
+        REQUIRE(ext4_setxattr("/img/link", "trusted.big", 11, value.data(), value.size()) == EOK);
+        img_write("/img/plain", "plain");
+    });
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(read_file(d / L"link") == "text");
+    CHECK_FALSE(DeleteFileW((d / L"link").c_str()));
+    CHECK(GetLastError() == ERROR_ACCESS_DENIED);
+    CHECK_FALSE(MoveFileExW((d / L"plain").c_str(), (d / L"link").c_str(),
+                            MOVEFILE_REPLACE_EXISTING));
+    CHECK(read_file(d / L"link") == "text");
+    CHECK(read_file(d / L"plain") == "plain");
 }
