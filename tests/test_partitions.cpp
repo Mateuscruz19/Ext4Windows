@@ -90,9 +90,11 @@ TEST_CASE("update check compares versions", "[update]")
     CHECK_FALSE(is_newer_version("v1.1.9", "1.2.0"));
     CHECK_FALSE(is_newer_version("", "1.2.0"));
     CHECK_FALSE(is_newer_version("v", "1.2.0"));
+    CHECK_FALSE(is_newer_version("nonsense", "1.2.0"));
+    CHECK(is_newer_version("v1.3", "1.2.9"));
 }
 
-TEST_CASE("BUG: version 1.10 is newer than 1.9", "[update][!shouldfail]")
+TEST_CASE("version 1.10 is newer than 1.9", "[update]")
 {
     CHECK(ext4windows::is_newer_version("v1.10.0", "1.9.0"));
 }

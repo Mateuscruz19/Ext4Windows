@@ -186,7 +186,12 @@ inline wchar_t normalize_drive_letter(wchar_t c)
 // `tag` is the latest release on GitHub ("v1.3.0"), `current` is "1.2.0"
 inline bool is_newer_version(const std::string& tag, const std::string& current)
 {
-    return tag.size() > 1 && tag > "v" + current;
+    // As numbers: as text, "1.10" would come before "1.9"
+    int a[3] = {}, b[3] = {};
+    if (sscanf_s(tag.c_str(), "v%d.%d.%d", &a[0], &a[1], &a[2]) < 1)
+        return false;
+    sscanf_s(current.c_str(), "%d.%d.%d", &b[0], &b[1], &b[2]);
+    return std::lexicographical_compare(b, b + 3, a, a + 3);
 }
 
 // --- Integer Overflow Guard ---
