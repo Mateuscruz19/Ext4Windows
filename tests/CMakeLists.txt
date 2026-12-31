@@ -56,8 +56,8 @@ add_executable(test_blockdev
     ${CMAKE_SOURCE_DIR}/src/partition_scanner.cpp
 )
 target_include_directories(test_blockdev PRIVATE ${TEST_INCLUDES})
-target_link_libraries(test_blockdev PRIVATE catch2_main lwext4)
-target_compile_definitions(test_blockdev PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(test_blockdev PRIVATE catch2_main lwext4 virtdisk)
+target_compile_definitions(test_blockdev PRIVATE UNICODE _UNICODE NOMINMAX EXT4W_TEST_INSTANCE)
 
 add_executable(test_modern_ext4 test_modern_ext4.cpp)
 target_include_directories(test_modern_ext4 PRIVATE ${TEST_INCLUDES})

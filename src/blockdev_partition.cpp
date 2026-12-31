@@ -17,8 +17,10 @@
 #include "blockdev_partition.hpp"
 #include "utils.hpp"
 #include "debug_log.hpp"
+#include "platform.hpp"
 
 #include <windows.h>
+#include <winioctl.h>
 #include <cstdio>
 #include <cstring>
 
@@ -26,6 +28,7 @@ extern "C" {
 #include <ext4_errno.h>
 }
 
+// The unit lwext4 counts in. The disk may have bigger sectors: see transfer().
 static constexpr uint32_t BLOCK_SIZE = 512;
 
 // Internal data for a partition-backed block device.
@@ -34,6 +37,7 @@ struct partition_blockdev_data {
     HANDLE handle;
     bool read_only;
     bool retain_handle_between_mounts;
+    uint32_t sector_size;   // smallest piece the disk can read or write
     wchar_t path[256];
     uint8_t block_buf[BLOCK_SIZE];
     ext4_blockdev_iface iface;
@@ -57,6 +61,81 @@ static bool get_partition_size(HANDLE h, LARGE_INTEGER* out_size)
     }
 
     return false;
+}
+
+// Most disks have sectors of 512 bytes, some have 4096 ("4K native")
+static uint32_t get_sector_size(HANDLE h)
+{
+#ifdef EXT4W_TEST_INSTANCE
+    const std::wstring size = ext4windows::test_setting(L"EXT4W_TEST_SECTOR_SIZE");
+    if (!size.empty())
+        return static_cast<uint32_t>(_wtoi(size.c_str()));
+#endif
+    // Docs: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/
+    //       ni-winioctl-ioctl_disk_get_drive_geometry
+    DISK_GEOMETRY geometry = {};
+    DWORD returned = 0;
+    if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY, nullptr, 0, &geometry,
+                        sizeof(geometry), &returned, nullptr) &&
+        geometry.BytesPerSector > BLOCK_SIZE)
+        return geometry.BytesPerSector;
+    return BLOCK_SIZE;   // also for an image file
+}
+
+// One read or write of whole sectors
+static bool disk_io(partition_blockdev_data* data, uint64_t offset, void* buf, DWORD size,
+                    bool write)
+{
+#ifdef EXT4W_TEST_INSTANCE
+    if (offset % data->sector_size || size % data->sector_size) {   // like a real disk
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return false;
+    }
+#endif
+    LARGE_INTEGER position;
+    position.QuadPart = static_cast<int64_t>(offset);
+    DWORD done = 0;
+    BOOL ok = SetFilePointerEx(data->handle, position, nullptr, FILE_BEGIN) &&
+              (write ? WriteFile(data->handle, buf, size, &done, nullptr)
+                     : ReadFile(data->handle, buf, size, &done, nullptr));
+    if (!ok || done != size)
+        dbg("disk_io: %s failed offset=%llu size=%lu done=%lu err=%lu",
+            write ? "write" : "read", offset, size, done, GetLastError());
+    return ok && done == size;
+}
+
+// Read or write any number of 512-byte blocks. The disk only accepts whole
+// sectors, so go through a buffer that covers all the sectors touched. To
+// write part of a sector, read it first and keep the rest as it was.
+static int transfer(partition_blockdev_data* data, void* buf, uint64_t blk_id,
+                    uint32_t blk_cnt, bool write)
+{
+    const uint64_t start = blk_id * BLOCK_SIZE;
+    const uint64_t length = static_cast<uint64_t>(blk_cnt) * BLOCK_SIZE;
+    const uint64_t sector = data->sector_size;
+    const uint64_t first = start / sector * sector;
+    const uint64_t last = (start + length + sector - 1) / sector * sector;
+    if (last - first > MAXDWORD)
+        return ENOMEM;
+    const DWORD size = static_cast<DWORD>(last - first);
+
+    // FILE_FLAG_NO_BUFFERING also wants the memory aligned to the sector size
+    void* aligned_buf = _aligned_malloc(size, sector);
+    if (!aligned_buf)
+        return ENOMEM;
+    char* part = static_cast<char*>(aligned_buf) + (start - first);
+
+    bool ok = true;
+    if (!write || size != length)
+        ok = disk_io(data, first, aligned_buf, size, false);
+    if (ok && write) {
+        memcpy(part, buf, static_cast<size_t>(length));
+        ok = disk_io(data, first, aligned_buf, size, true);
+    } else if (ok) {
+        memcpy(buf, part, static_cast<size_t>(length));
+    }
+    _aligned_free(aligned_buf);
+    return ok ? EOK : EIO;
 }
 
 static int part_open(struct ext4_blockdev* bdev)
@@ -94,8 +173,9 @@ static int part_open(struct ext4_blockdev* bdev)
     bdev->part_offset = 0;
     bdev->part_size = static_cast<uint64_t>(size.QuadPart);
 
-    dbg("part_open: size=%llu blocks=%llu",
-        bdev->part_size, bdev->bdif->ph_bcnt);
+    data->sector_size = get_sector_size(data->handle);
+    dbg("part_open: size=%llu blocks=%llu sector=%u",
+        bdev->part_size, bdev->bdif->ph_bcnt, data->sector_size);
 
     return EOK;
 }
@@ -104,89 +184,16 @@ static int part_bread(struct ext4_blockdev* bdev, void* buf, uint64_t blk_id,
                        uint32_t blk_cnt)
 {
     auto* data = static_cast<partition_blockdev_data*>(bdev->bdif->p_user);
-
-    LARGE_INTEGER offset;
-    offset.QuadPart = static_cast<int64_t>(blk_id) * BLOCK_SIZE;
-
-    if (!SetFilePointerEx(data->handle, offset, nullptr, FILE_BEGIN)) {
-        dbg("part_bread: SetFilePointerEx failed blk=%llu err=%lu",
-            blk_id, GetLastError());
-        return EIO;
-    }
-
-    // Guard against integer overflow: blk_cnt * BLOCK_SIZE
-    if (ext4windows::would_overflow_dword(blk_cnt, BLOCK_SIZE))
-        return ENOMEM;
-
-    DWORD bytes_to_read = static_cast<DWORD>(blk_cnt) * BLOCK_SIZE;
-    DWORD bytes_read = 0;
-
-    // FILE_FLAG_NO_BUFFERING requires the read buffer to be aligned to the
-    // disk sector size. lwext4 may pass unaligned buffers, so we use an
-    // aligned intermediate buffer and copy the data.
-    void* aligned_buf = _aligned_malloc(bytes_to_read, BLOCK_SIZE);
-    if (!aligned_buf)
-        return ENOMEM;
-
-    if (!ReadFile(data->handle, aligned_buf, bytes_to_read, &bytes_read, nullptr)) {
-        dbg("part_bread: ReadFile failed blk=%llu cnt=%u err=%lu",
-            blk_id, blk_cnt, GetLastError());
-        _aligned_free(aligned_buf);
-        return EIO;
-    }
-
-    if (bytes_read != bytes_to_read) {
-        dbg("part_bread: short read blk=%llu expected=%lu got=%lu",
-            blk_id, bytes_to_read, bytes_read);
-        _aligned_free(aligned_buf);
-        return EIO;
-    }
-
-    memcpy(buf, aligned_buf, bytes_to_read);
-    _aligned_free(aligned_buf);
-
-    return EOK;
+    return transfer(data, buf, blk_id, blk_cnt, false);
 }
 
 static int part_bwrite(struct ext4_blockdev* bdev, const void* buf,
                         uint64_t blk_id, uint32_t blk_cnt)
 {
     auto* data = static_cast<partition_blockdev_data*>(bdev->bdif->p_user);
-
     if (data->read_only)
         return EPERM;
-
-    LARGE_INTEGER offset;
-    offset.QuadPart = static_cast<int64_t>(blk_id) * BLOCK_SIZE;
-
-    if (!SetFilePointerEx(data->handle, offset, nullptr, FILE_BEGIN))
-        return EIO;
-
-    // Guard against integer overflow: blk_cnt * BLOCK_SIZE
-    if (ext4windows::would_overflow_dword(blk_cnt, BLOCK_SIZE))
-        return ENOMEM;
-
-    DWORD bytes_to_write = static_cast<DWORD>(blk_cnt) * BLOCK_SIZE;
-    DWORD bytes_written = 0;
-
-    // Use aligned buffer for FILE_FLAG_NO_BUFFERING compatibility
-    void* aligned_buf = _aligned_malloc(bytes_to_write, BLOCK_SIZE);
-    if (!aligned_buf)
-        return ENOMEM;
-
-    memcpy(aligned_buf, buf, bytes_to_write);
-
-    if (!WriteFile(data->handle, aligned_buf, bytes_to_write, &bytes_written, nullptr)) {
-        _aligned_free(aligned_buf);
-        return EIO;
-    }
-
-    _aligned_free(aligned_buf);
-
-    if (bytes_written != bytes_to_write)
-        return EIO;
-
-    return EOK;
+    return transfer(data, const_cast<void*>(buf), blk_id, blk_cnt, true);
 }
 
 static int part_close(struct ext4_blockdev* bdev)

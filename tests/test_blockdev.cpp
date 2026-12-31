@@ -22,7 +22,11 @@
 #include "blockdev_partition.hpp"
 #include "partition_scanner.hpp"
 
+#include <algorithm>
 #include <cstring>
+
+#include <initguid.h>
+#include <virtdisk.h>
 
 static HANDLE open_handle(const std::wstring& path)
 {
@@ -70,6 +74,90 @@ TEST_CASE("partition: read and write blocks by path and by handle", "[blockdev][
     // The handle comes from the elevated helper and cannot be opened again,
     // so it must survive a close
     CHECK(dev->bdif->open(dev) == EOK);
+    destroy_partition_blockdev(dev);
+}
+
+// Mounts what is on the device, reads a.txt and writes b.txt
+static void check_file_system(ext4_blockdev* dev)
+{
+    REQUIRE(ext4_device_register(dev, "disk") == EOK);
+    REQUIRE(ext4_mount("disk", "/img/", false) == EOK);
+    ext4_file f = {};
+    char text[20] = {};
+    size_t got = 0;
+    CHECK(ext4_fopen(&f, "/img/a.txt", "rb") == EOK);
+    CHECK(ext4_fread(&f, text, sizeof(text), &got) == EOK);
+    ext4_fclose(&f);
+    CHECK(std::string(text, got) == "from linux");
+    img_write("/img/b.txt", "from windows");
+    CHECK(ext4_umount("/img/") == EOK);
+    ext4_device_unregister("disk");
+}
+
+// Issue 10. The disk refuses anything that is not whole sectors.
+TEST_CASE("partition: a disk with sectors of 4096 bytes works", "[blockdev][partition]")
+{
+    SetEnvironmentVariableW(L"EXT4W_TEST_SECTOR_SIZE", L"4096");
+    TestImage image(L"bd5.img", [] { img_write("/img/a.txt", "from linux"); });
+    const auto before = image.bytes();
+    ext4_blockdev* dev = create_partition_blockdev(image.path.c_str(), false);
+    REQUIRE(dev->bdif->open(dev) == EOK);
+
+    // Three blocks across two sectors. The rest of both must stay the same.
+    const std::vector<char> data(3 * 512, 'x');
+    CHECK(dev->bdif->bwrite(dev, data.data(), 8006, 3) == EOK);
+    std::vector<char> back(data.size());
+    CHECK(dev->bdif->bread(dev, back.data(), 8006, 3) == EOK);
+    CHECK(back == data);
+    auto expected = before;
+    std::copy(data.begin(), data.end(), expected.begin() + 8006 * 512);
+    CHECK(image.bytes() == expected);
+    CHECK(dev->bdif->bwrite(dev, &before[8006 * 512], 8006, 3) == EOK);
+    CHECK(image.bytes() == before);
+    dev->bdif->close(dev);
+
+    check_file_system(dev);
+    destroy_partition_blockdev(dev);
+    SetEnvironmentVariableW(L"EXT4W_TEST_SECTOR_SIZE", nullptr);
+    image.edit([] { CHECK(ext4_inode_exist("/img/b.txt", EXT4_DE_REG_FILE) == EOK); });
+}
+
+// The same on a disk that Windows itself makes. Only an Administrator can, so
+// this runs on GitHub and is skipped on most desktops.
+TEST_CASE("partition: a virtual disk with real 4096-byte sectors works", "[blockdev][partition]")
+{
+    TestImage image(L"bd6.img", [] { img_write("/img/a.txt", "from linux"); });
+    const std::wstring file = image.path + L".vhdx";
+    VIRTUAL_STORAGE_TYPE type = { VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT };
+    CREATE_VIRTUAL_DISK_PARAMETERS create = {};
+    create.Version = CREATE_VIRTUAL_DISK_VERSION_2;
+    create.Version2.MaximumSize = 64ull * 1024 * 1024;
+    create.Version2.SectorSizeInBytes = 4096;
+    HANDLE disk = nullptr;
+    DWORD error = CreateVirtualDisk(&type, file.c_str(), VIRTUAL_DISK_ACCESS_NONE, nullptr,
+                                    CREATE_VIRTUAL_DISK_FLAG_NONE, 0, &create, nullptr, &disk);
+    struct Cleanup {   // closing the handle also detaches the disk
+        HANDLE& disk;
+        std::wstring file;
+        ~Cleanup() { if (disk) CloseHandle(disk); DeleteFileW(file.c_str()); }
+    } cleanup{ disk, file };
+    if (error == ERROR_SUCCESS)
+        error = AttachVirtualDisk(disk, nullptr, ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER, 0, nullptr, nullptr);
+    if (error == ERROR_PRIVILEGE_NOT_HELD || error == ERROR_ACCESS_DENIED)
+        SKIP("needs Administrator");
+    REQUIRE(error == ERROR_SUCCESS);
+
+    wchar_t path[MAX_PATH] = {};   // \\.\PhysicalDriveN of the disk made above
+    ULONG size = sizeof(path);
+    REQUIRE(GetVirtualDiskPhysicalPath(disk, &size, path) == ERROR_SUCCESS);
+    ext4_blockdev* dev = create_partition_blockdev(path, false);
+    REQUIRE(dev->bdif->open(dev) == EOK);
+    const auto bytes = image.bytes();
+    CHECK(dev->bdif->bwrite(dev, bytes.data(), 0, static_cast<uint32_t>(bytes.size() / 512)) == EOK);
+    char block[512];
+    CHECK(dev->bdif->bread(dev, block, 2, 1) == EOK);   // the read that failed in the report
+    dev->bdif->close(dev);
+    check_file_system(dev);
     destroy_partition_blockdev(dev);
 }
 
