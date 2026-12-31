@@ -106,7 +106,8 @@ $uninstall = $installed[0].UninstallString.Trim('"')
 $null = Invoke-Program $uninstall '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
 Wait-For { -not (Test-Path $app) } 'the app is gone'
 Wait-For { (Get-Installed).Count -eq 0 } 'Windows no longer lists it'
-Assert ((Get-PathCount) -eq 0) 'the folder left PATH'
+# The uninstaller does this last
+Wait-For { (Get-PathCount) -eq 0 } 'the folder left PATH'
 Assert (-not (Get-ItemProperty $run).Ext4Windows) 'it no longer starts with Windows'
 Assert (Test-Path $dll) 'WinFsp stays, other programs may use it'
 Write-Host 'OK'
