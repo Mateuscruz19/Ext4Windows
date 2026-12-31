@@ -245,7 +245,7 @@ public:
         REQUIRE(std::filesystem::exists(real_));
         std::filesystem::create_directories(folder_ / L"WinFsp" / L"bin");
         std::ofstream script(folder_ / L"msiexec.cmd");
-        script << "@echo off\necho %*>> \"%~dp0asked.txt\"\ncopy /y %2 \"%~dp0used.msi\" >nul\n";
+        script << "@echo off\n>>\"%~dp0asked.txt\" echo %*\ncopy /y %2 \"%~dp0used.msi\" >nul\n";
         if (works)
             script << "copy /y \"" << std::filesystem::path(real_).string()
                    << "\" \"%~dp0WinFsp\\bin\" >nul\n";
