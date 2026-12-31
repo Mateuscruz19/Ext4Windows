@@ -16,12 +16,9 @@
 
 #pragma once
 
-// Client entry point: parse subcommands and communicate with the server
-// via named pipe. Auto-starts the server if it's not running.
-//
-// Subcommands:
-//   ext4windows mount <path> <drive:> [--rw]
-//   ext4windows unmount <drive:>
-//   ext4windows status
-//   ext4windows quit
-int client_main(int argc, wchar_t* argv[]);
+#include "cli_args.hpp"
+
+// Runs mount, unmount, status, scan and quit by talking to the background
+// server through a named pipe. Starts the server when a mount needs it.
+// Returns one of the ExitCode values.
+int client_main(const CliArgs& args);

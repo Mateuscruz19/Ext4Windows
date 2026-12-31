@@ -862,7 +862,7 @@ int run_server()
     //
     // Docs: https://learn.microsoft.com/en-us/windows/win32/api/
     //       synchapi/nf-synchapi-createmutexw
-    HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"Local\\Ext4WindowsServer");
+    HANDLE hMutex = CreateMutexW(nullptr, TRUE, SERVER_MUTEX_NAME);
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         // Another server is already running — exit silently.
         if (hMutex) CloseHandle(hMutex);

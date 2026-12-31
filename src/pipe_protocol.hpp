@@ -21,7 +21,18 @@
 
 // Named pipe path used for IPC between client and server.
 // The client sends text commands, the server responds with text.
-static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\ext4windows";
+//
+// EXT4W_TEST_INSTANCE gives a build its own server, so it can be tested
+// without touching the drives of an installed copy.
+#ifdef EXT4W_TEST_INSTANCE
+#define EXT4W_INSTANCE L"-test"
+#else
+#define EXT4W_INSTANCE L""
+#endif
+static const wchar_t* PIPE_NAME = L"\\\\.\\pipe\\ext4windows" EXT4W_INSTANCE;
+
+// Held by the server while it runs. Only one server per user session.
+static const wchar_t* SERVER_MUTEX_NAME = L"Local\\Ext4WindowsServer" EXT4W_INSTANCE;
 
 // Maximum size for a single pipe message (command or response).
 static const DWORD PIPE_BUFFER_SIZE = 4096;
@@ -54,10 +65,17 @@ inline bool pipe_send(HANDLE pipe, const std::string& msg)
 // Returns the received string, or empty on failure.
 inline std::string pipe_recv(HANDLE pipe)
 {
-    char buf[PIPE_BUFFER_SIZE] = {};
-    DWORD bytes_read = 0;
-    if (!ReadFile(pipe, buf, sizeof(buf) - 1, &bytes_read, nullptr))
-        return "";
-    buf[bytes_read] = '\0';
-    return std::string(buf);
+    // A message longer than the buffer comes in pieces: ReadFile fails with
+    // ERROR_MORE_DATA until the last one.
+    std::string message;
+    char buf[PIPE_BUFFER_SIZE];
+    for (;;) {
+        DWORD bytes_read = 0;
+        BOOL ok = ReadFile(pipe, buf, sizeof(buf), &bytes_read, nullptr);
+        if (!ok && GetLastError() != ERROR_MORE_DATA)
+            return "";
+        message.append(buf, bytes_read);
+        if (ok)
+            return message;
+    }
 }

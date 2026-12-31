@@ -63,6 +63,35 @@ target_compile_definitions(ext4windows PRIVATE
     NOMINMAX
 )
 
+# ext4w: the same commands and server without the window. No WebView2 needed,
+# so it can be downloaded on its own.
+add_executable(ext4w
+    src/main.cpp
+    src/ext4_filesystem.cpp
+    src/blockdev_file.cpp
+    src/blockdev_partition.cpp
+    src/partition_scanner.cpp
+    src/server.cpp
+    src/client.cpp
+    src/tray_icon.cpp
+    src/ext4windows.rc
+)
+target_include_directories(ext4w PRIVATE src)
+target_link_libraries(ext4w PRIVATE lwext4 WinFsp::WinFsp)
+target_compile_definitions(ext4w PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    EXT4W_CLI_ONLY
+)
+
+# For testing only: use a separate server, apart from an installed copy
+option(EXT4W_TEST_INSTANCE "Use a separate background server" OFF)
+if(EXT4W_TEST_INSTANCE)
+    target_compile_definitions(ext4windows PRIVATE EXT4W_TEST_INSTANCE)
+    target_compile_definitions(ext4w PRIVATE EXT4W_TEST_INSTANCE)
+endif()
+
 # Copy winfsp-x64.dll next to the executable so it can find it at runtime
 get_filename_component(_winfsp_sdk_dir "${WINFSP_LIBRARY}" DIRECTORY)
 get_filename_component(_winfsp_root "${_winfsp_sdk_dir}" DIRECTORY)

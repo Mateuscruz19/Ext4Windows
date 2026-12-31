@@ -20,456 +20,345 @@
 #include "debug_log.hpp"
 
 #include <windows.h>
-#include <shellapi.h>
 #include <cstdio>
-#include <cstring>
-#include <string>
 #include <sstream>
+#include <string>
 #include <vector>
 
-// Check if the server is already running by checking if the pipe exists.
-// Uses WaitNamedPipeW instead of CreateFileW to avoid consuming the
-// pipe connection (the server only has 1 instance at a time).
-static bool is_server_running()
+namespace {
+
+// Shows accents and other non-ASCII paths correctly, then puts the terminal
+// back as it was. The destructor runs on every way out of the function, like
+// the end of a `with` block in Python.
+struct Utf8Console {
+    UINT previous = GetConsoleOutputCP();
+    Utf8Console() { SetConsoleOutputCP(CP_UTF8); }
+    ~Utf8Console() { if (previous) SetConsoleOutputCP(previous); }
+};
+
+std::string to_utf8(const std::wstring& wide)
 {
-    return WaitNamedPipeW(PIPE_NAME, 100) != 0;
+    if (wide.empty()) return "";
+    int len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                  nullptr, 0, nullptr, nullptr);
+    std::string result(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                        result.data(), len, nullptr, nullptr);
+    return result;
 }
 
-// Start the server process in background (detached, no console).
-// The server is the same exe launched with "--server".
-static bool start_server()
+void print_error(const std::string& message)
 {
-    // Get our own exe path
+    fprintf(stderr, "error: %s\n", message.c_str());
+}
+
+// The server holds this mutex while it runs. Checking the pipe instead would
+// report "not running" whenever the server is busy with another client.
+bool is_server_running()
+{
+    HANDLE mutex = OpenMutexW(SYNCHRONIZE, FALSE, SERVER_MUTEX_NAME);
+    if (!mutex)
+        return false;
+    CloseHandle(mutex);
+    return true;
+}
+
+// Start this same .exe as a background server. DETACHED_PROCESS gives it no
+// console and it inherits no handles, so the terminal is free right away.
+bool start_server()
+{
     wchar_t exe_path[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
 
-    // Build command line: "ext4windows.exe --server"
-    // If debug is enabled, pass --debug too
-    std::wstring cmd = L"\"";
-    cmd += exe_path;
-    cmd += L"\" --server";
+    std::wstring cmd = L"\"" + std::wstring(exe_path) + L"\" --server-daemon";
     if (g_debug)
         cmd += L" --debug";
 
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
-
-    BOOL ok = CreateProcessW(
-        exe_path,       // Use explicit exe path (not NULL) to prevent
-        const_cast<LPWSTR>(cmd.c_str()),  // PATH search hijacking
-        nullptr, nullptr,
-        FALSE,
-        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-        nullptr, nullptr,
-        &si, &pi);
-
-    if (!ok) {
+    if (!CreateProcessW(exe_path, cmd.data(), nullptr, nullptr, FALSE,
+                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+                        nullptr, nullptr, &si, &pi)) {
         dbg("start_server: CreateProcessW failed err=%lu", GetLastError());
         return false;
     }
-
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
 }
 
-// Wait for the server pipe to appear (up to ~3 seconds).
-static bool wait_for_server()
+// The server answers one client at a time and recreates the pipe in between,
+// so both "busy" and "not found" can be temporary.
+HANDLE connect_to_server()
 {
-    for (int i = 0; i < 30; i++) {
-        if (WaitNamedPipeW(PIPE_NAME, 100))
-            return true;
-        Sleep(100);
-    }
-    return false;
-}
-
-// Send a command to the server and print the response.
-static int send_and_print(const std::string& command)
-{
-    // Ensure server is running
-    if (!is_server_running()) {
-        printf("  Starting server...\n");
-        if (!start_server()) {
-            fprintf(stderr, "  Error: could not start server\n");
-            return 1;
-        }
-        if (!wait_for_server()) {
-            fprintf(stderr, "  Error: server did not start in time\n");
-            return 1;
-        }
-    }
-
-    // Connect to the pipe (retry if busy — the server handles
-    // one client at a time, so we may need to wait)
-    HANDLE pipe = INVALID_HANDLE_VALUE;
-    for (int attempt = 0; attempt < 10; attempt++) {
-        pipe = CreateFileW(
-            PIPE_NAME,
-            GENERIC_READ | GENERIC_WRITE,
-            0, nullptr,
-            OPEN_EXISTING,
-            0, nullptr);
-
+    const ULONGLONG start = GetTickCount64();
+    for (;;) {
+        HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0,
+                                  nullptr, OPEN_EXISTING, 0, nullptr);
         if (pipe != INVALID_HANDLE_VALUE)
-            break;
+            return pipe;
 
         DWORD err = GetLastError();
-        if (err == ERROR_PIPE_BUSY) {
-            // Pipe exists but server is handling another client — wait
-            WaitNamedPipeW(PIPE_NAME, 2000);
-            continue;
+        ULONGLONG waited = GetTickCount64() - start;
+        if (err == ERROR_PIPE_BUSY && waited < 60000)
+            WaitNamedPipeW(PIPE_NAME, 1000);
+        else if (err == ERROR_FILE_NOT_FOUND && waited < 5000)
+            Sleep(50);
+        else {
+            dbg("connect_to_server: err=%lu", err);
+            return INVALID_HANDLE_VALUE;
         }
+    }
+}
 
-        // Any other error — give up
-        fprintf(stderr, "  Error: could not connect to server (err=%lu)\n", err);
-        return 1;
+// Send one command. On success `reply` has the text after "OK ".
+int request(const std::string& command, std::string& reply)
+{
+    if (command.size() >= PIPE_BUFFER_SIZE) {
+        print_error("path is too long");
+        return EXIT_FAILED;
+    }
+    if (!is_server_running() && !start_server()) {
+        print_error("could not start the background server");
+        return EXIT_NO_SERVER;
     }
 
+    HANDLE pipe = connect_to_server();
     if (pipe == INVALID_HANDLE_VALUE) {
-        fprintf(stderr, "  Error: server is busy, try again\n");
-        return 1;
+        print_error("the background server is not answering");
+        return EXIT_NO_SERVER;
     }
-
-    // Set pipe to message mode
     DWORD mode = PIPE_READMODE_MESSAGE;
     SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
 
-    // Send command
-    if (!pipe_send(pipe, command)) {
-        fprintf(stderr, "  Error: failed to send command\n");
-        CloseHandle(pipe);
-        return 1;
-    }
-
-    // Read response
-    std::string response = pipe_recv(pipe);
+    std::string response;
+    if (pipe_send(pipe, command))
+        response = pipe_recv(pipe);
     CloseHandle(pipe);
 
     if (response.empty()) {
-        fprintf(stderr, "  Error: no response from server\n");
-        return 1;
+        print_error("the background server closed the connection");
+        return EXIT_NO_SERVER;
     }
-
-    // Print the response
-    printf("  %s\n", response.c_str());
-
-    // Return 0 if response starts with "OK", 1 otherwise
-    return (response.substr(0, 2) == "OK") ? 0 : 1;
+    if (response.rfind("OK", 0) == 0) {
+        reply = response.size() > 3 ? response.substr(3) : "";
+        return EXIT_OK;
+    }
+    print_error(response.rfind("ERROR ", 0) == 0 ? response.substr(6) : response);
+    return EXIT_FAILED;
 }
 
-// Convert wide string to UTF-8
-static std::string to_utf8(const wchar_t* wide)
+int get_mounts(std::vector<MountInfo>& mounts)
 {
-    if (!wide || !*wide) return "";
-    int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1,
-                                   nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return "";
-    std::string result(len - 1, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, result.data(), len,
-                         nullptr, nullptr);
+    if (!is_server_running())
+        return EXIT_OK;   // no server means nothing is mounted
+    std::string reply;
+    int rc = request("STATUS", reply);
+    if (rc != EXIT_OK)
+        return rc;
+    std::istringstream lines(reply);
+    std::string line;
+    while (std::getline(lines, line)) {
+        MountInfo mount;
+        if (parse_mount_line(line, mount))
+            mounts.push_back(mount);
+    }
+    return EXIT_OK;
+}
+
+std::wstring absolute_path(const std::wstring& path)
+{
+    DWORD size = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+    if (size == 0)
+        return path;
+    std::wstring result(size, L'\0');
+    result.resize(GetFullPathNameW(path.c_str(), size, result.data(), nullptr));
     return result;
 }
 
-int client_main(int argc, wchar_t* argv[])
+int do_mount(const CliArgs& args)
 {
-    // Find the subcommand index — skip flags like --debug that may
-    // appear before the subcommand. This way both of these work:
-    //   ext4windows --debug mount test.img
-    //   ext4windows mount --debug test.img
-    //
-    // In Python terms, this is like using argparse with a global
-    // --debug flag that can appear anywhere in the command line.
-    int sub_idx = 0;
-    for (int i = 1; i < argc; i++) {
-        if (argv[i][0] != L'-') {
-            sub_idx = i;
-            break;
+    DWORD used = GetLogicalDrives();   // one bit per letter, A is bit 0
+    int result = EXIT_OK;
+    std::vector<MountInfo> mounted;
+
+    for (const auto& source : args.sources) {
+        int disk = 0, partition = 0;
+        bool is_partition = true;
+        std::wstring path = source;
+        if (parse_disk(source, disk, partition))
+            path = disk_device_path(disk, partition);
+        else if (!is_device_source(source)) {
+            path = absolute_path(source);
+            is_partition = false;
         }
+
+        wchar_t drive = args.drives.empty() ? 0 : args.drives[0];
+        if (drive && (used & (1u << (drive - L'A')))) {
+            print_error(std::string("drive ") + static_cast<char>(drive) + ": is already in use");
+            result = EXIT_FAILED;
+            continue;
+        }
+        for (wchar_t letter = L'Z'; !drive && letter >= L'D'; letter--)
+            if (!(used & (1u << (letter - L'A'))))
+                drive = letter;
+        if (!drive) {
+            print_error("no free drive letter for " + to_utf8(source));
+            result = EXIT_FAILED;
+            continue;
+        }
+
+        MountInfo info;
+        info.drive = static_cast<char>(drive);
+        info.source = to_utf8(path);
+        info.read_only = !args.read_write;
+
+        std::string command = is_partition ? "MOUNT_PARTITION " : "MOUNT ";
+        command += info.drive;
+        command += info.read_only ? " RO " : " RW ";
+        command += info.source;
+
+        std::string reply;
+        int rc = request(command, reply);
+        if (rc != EXIT_OK) {
+            result = rc;
+            continue;
+        }
+        used |= 1u << (drive - L'A');
+        mounted.push_back(info);
+        if (!args.json)
+            printf("Mounted %s on %c: (%s)\n", short_source(info.source).c_str(), info.drive,
+                   info.read_only ? "read-only, use --rw to allow writing" : "read-write");
     }
 
-    if (sub_idx == 0) {
-        fprintf(stderr, "  Error: no subcommand\n");
-        return 1;
+    if (args.json)
+        printf("%s\n", mounts_to_json(mounted).c_str());
+    return result;
+}
+
+int do_unmount(const CliArgs& args)
+{
+    std::vector<MountInfo> mounts;
+    int rc = get_mounts(mounts);
+    if (rc != EXIT_OK)
+        return rc;
+
+    std::vector<char> drives;
+    if (args.all)
+        for (const auto& m : mounts) drives.push_back(m.drive);
+    else
+        for (wchar_t d : args.drives) drives.push_back(static_cast<char>(d));
+
+    if (drives.empty())
+        printf("Nothing is mounted.\n");
+
+    int result = EXIT_OK;
+    for (char drive : drives) {
+        bool found = false;
+        for (const auto& m : mounts)
+            found = found || m.drive == drive;
+        if (!found) {
+            print_error(std::string("drive ") + drive + ": is not mounted by Ext4Windows");
+            result = EXIT_FAILED;
+            continue;
+        }
+        std::string reply;
+        rc = request(std::string("UNMOUNT ") + drive, reply);
+        if (rc == EXIT_OK)
+            printf("Unmounted %c:\n", drive);
+        else
+            result = rc;
+    }
+    return result;
+}
+
+int do_status(const CliArgs& args)
+{
+    std::vector<MountInfo> mounts;
+    int rc = get_mounts(mounts);
+    if (rc != EXIT_OK)
+        return rc;
+
+    if (args.json) {
+        printf("%s\n", mounts_to_json(mounts).c_str());
+    } else if (mounts.empty()) {
+        printf("Nothing is mounted.\n");
+    } else {
+        printf("DRIVE  MODE        SOURCE\n");
+        for (const auto& m : mounts)
+            printf("%c:     %-10s  %s\n", m.drive, m.read_only ? "read-only" : "read-write",
+                   short_source(m.source).c_str());
+    }
+    return EXIT_OK;
+}
+
+int do_scan(const CliArgs& args)
+{
+    std::vector<PartitionInfo> partitions;
+    DWORD err = scan_ext4_partitions_as_admin(partitions);
+    if (err == ERROR_CANCELLED) {
+        print_error("Administrator access is needed to read the disks");
+        return EXIT_NO_ADMIN;
+    }
+    if (err != ERROR_SUCCESS) {
+        print_error("could not scan the disks (Windows error " + std::to_string(err) + ")");
+        return EXIT_FAILED;
     }
 
-    std::wstring subcmd = argv[sub_idx];
-
-    // --- mount ---
-    // Supports multiple images at once:
-    //   ext4windows mount a.img b.img c.img
-    //   ext4windows mount a.img Z: --ro
-    //
-    // Each image gets the next free drive letter (Z, Y, X, ...).
-    // If only one image, a specific drive letter can be given.
-    if (subcmd == L"mount") {
-        bool rw = true;
-        std::string explicit_drive = "";
-        std::vector<std::wstring> paths;
-
-        // Collect paths, flags, and optional drive letter
-        for (int i = sub_idx + 1; i < argc; i++) {
-            if (wcscmp(argv[i], L"--rw") == 0) { rw = true; continue; }
-            if (wcscmp(argv[i], L"--ro") == 0) { rw = false; continue; }
-            if (wcscmp(argv[i], L"--debug") == 0) continue;
-
-            // Check if it looks like a drive letter (1-2 chars, A-Z)
-            size_t len = wcslen(argv[i]);
-            wchar_t first = towupper(argv[i][0]);
-            if (len <= 2 && first >= L'A' && first <= L'Z' &&
-                (len == 1 || argv[i][1] == L':')) {
-                explicit_drive = std::string(1, static_cast<char>(first));
-                continue;
-            }
-
-            // It's a path — convert to absolute
-            wchar_t abs_path[MAX_PATH] = {};
-            GetFullPathNameW(argv[i], MAX_PATH, abs_path, nullptr);
-            paths.push_back(abs_path);
+    if (args.json) {
+        std::string out = "[";
+        for (const auto& p : partitions) {
+            if (out.size() > 1)
+                out += ",";
+            out += "{\"source\":\"disk" + std::to_string(p.disk_number) + ":" +
+                   std::to_string(p.partition_number) + "\",\"disk\":" +
+                   std::to_string(p.disk_number) + ",\"partition\":" +
+                   std::to_string(p.partition_number) + ",\"size\":" +
+                   std::to_string(p.size_bytes) + "}";
         }
-
-        if (paths.empty()) {
-            fprintf(stderr, "  Usage: ext4windows mount <path> [path2 ...] [drive:] [--rw|--ro]\n");
-            return 1;
+        printf("%s]\n", out.c_str());
+    } else if (partitions.empty()) {
+        printf("No ext4 partitions found.\n");
+    } else {
+        printf("SOURCE      SIZE\n");
+        for (const auto& p : partitions) {
+            std::string name = "disk" + std::to_string(p.disk_number) + ":" +
+                               std::to_string(p.partition_number);
+            printf("%-10s  %.1f GB\n", name.c_str(), p.size_bytes / (1024.0 * 1024 * 1024));
         }
-
-        // For each path, pick a drive letter and send MOUNT
-        int errors = 0;
-        DWORD used = GetLogicalDrives();
-
-        for (size_t pi = 0; pi < paths.size(); pi++) {
-            std::string source = to_utf8(paths[pi].c_str());
-
-            // Use explicit drive only for single-image mount
-            std::string drive = "";
-            if (paths.size() == 1 && !explicit_drive.empty()) {
-                drive = explicit_drive;
-            } else {
-                // Auto-select next free letter (Z down to D)
-                for (char letter = 'Z'; letter >= 'D'; letter--) {
-                    int bit = letter - 'A';
-                    if (!(used & (1 << bit))) {
-                        drive = std::string(1, letter);
-                        used |= (1 << bit); // Mark as used for next iteration
-                        break;
-                    }
-                }
-                if (drive.empty()) {
-                    fprintf(stderr, "  Error: no free drive letter for %s\n",
-                            source.c_str());
-                    errors++;
-                    continue;
-                }
-            }
-
-            // Protocol: "MOUNT <drive> [RW|RO] <source>"
-            std::string cmd = "MOUNT " + drive;
-            if (rw) cmd += " RW";
-            else    cmd += " RO";
-            cmd += " " + source;
-
-            int rc = send_and_print(cmd);
-            if (rc != 0) errors++;
-        }
-
-        return errors > 0 ? 1 : 0;
     }
+    return EXIT_OK;
+}
 
-    // --- unmount ---
-    if (subcmd == L"unmount") {
-        // Find drive letter arg (first non-flag after subcommand)
-        int drive_idx = 0;
-        for (int i = sub_idx + 1; i < argc; i++) {
-            if (argv[i][0] != L'-') { drive_idx = i; break; }
-        }
-        if (drive_idx == 0) {
-            fprintf(stderr, "  Usage: ext4windows unmount <drive:>\n");
-            return 1;
-        }
-        char letter = static_cast<char>(argv[drive_idx][0]);
-        if (letter >= 'a' && letter <= 'z') letter -= 32;
-        std::string cmd = "UNMOUNT " + std::string(1, letter);
-        return send_and_print(cmd);
+int do_quit()
+{
+    if (!is_server_running()) {
+        printf("The background server is not running.\n");
+        return EXIT_OK;
     }
+    std::string reply;
+    int rc = request("QUIT", reply);
+    if (rc != EXIT_OK)
+        return rc;
+    // Wait until it is really gone, so a mount right after this starts a new one.
+    for (int i = 0; i < 100 && is_server_running(); i++)
+        Sleep(50);
+    printf("Background server stopped.\n");
+    return EXIT_OK;
+}
 
-    // --- status ---
-    if (subcmd == L"status") {
-        return send_and_print("STATUS");
+} // namespace
+
+int client_main(const CliArgs& args)
+{
+    Utf8Console utf8;
+    switch (args.command) {
+    case Command::Mount:   return do_mount(args);
+    case Command::Unmount: return do_unmount(args);
+    case Command::Status:  return do_status(args);
+    case Command::Scan:    return do_scan(args);
+    case Command::Quit:    return do_quit();
+    default:               return EXIT_USAGE;
     }
-
-    // --- quit ---
-    if (subcmd == L"quit") {
-        // Stopping an absent server must be a no-op. Starting a new server
-        // merely to send QUIT is surprising during normal use and can make
-        // an uninstaller wait for a daemon that never becomes ready.
-        if (!is_server_running()) {
-            printf("  Server is not running.\n");
-            return 0;
-        }
-        return send_and_print("QUIT");
-    }
-
-    // --- scan ---
-    if (subcmd == L"scan") {
-        // Parse flags — default to read-write like mount
-        bool rw = true;
-        std::string drive = "";
-        for (int i = sub_idx + 1; i < argc; i++) {
-            if (wcscmp(argv[i], L"--rw") == 0) {
-                rw = true;
-            } else if (wcscmp(argv[i], L"--ro") == 0) {
-                rw = false;
-            } else if (wcslen(argv[i]) >= 1 && wcslen(argv[i]) <= 2
-                       && ((argv[i][0] >= L'A' && argv[i][0] <= L'Z')
-                        || (argv[i][0] >= L'a' && argv[i][0] <= L'z'))) {
-                char c = static_cast<char>(argv[i][0]);
-                if (c >= 'a') c -= 32;
-                drive = std::string(1, c);
-            }
-        }
-
-        // Scan runs LOCALLY in the client process (not via server pipe).
-        // Why? Because scan needs admin privileges to open \\.\PhysicalDrive
-        // devices. The server is a background process that may have been
-        // started without admin. The client, on the other hand, runs in the
-        // user's terminal — if they launched it as admin, we have the
-        // privileges we need right here.
-        //
-        // In Python terms, this is like calling the function directly
-        // instead of sending an RPC to a worker process that might not
-        // have the right permissions.
-
-        // Check if we have admin privileges. If not, re-launch ourselves
-        // as admin using ShellExecuteExW with "runas" verb. This triggers
-        // a UAC (User Account Control) prompt — that Windows dialog that
-        // asks "Do you want to allow this app to make changes?"
-        //
-        // ShellExecuteExW docs:
-        // https://learn.microsoft.com/en-us/windows/win32/api/shellapi/
-        //   nf-shellapi-shellexecuteexw
-        // "runas" verb docs:
-        // https://learn.microsoft.com/en-us/windows/win32/api/shellapi/
-        //   ns-shellapi-shellexecuteinfow
-        {
-            BOOL elevated = FALSE;
-            HANDLE token = nullptr;
-            if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-                TOKEN_ELEVATION elev = {};
-                DWORD size = sizeof(elev);
-                if (GetTokenInformation(token, TokenElevation, &elev,
-                                         sizeof(elev), &size))
-                    elevated = elev.TokenIsElevated;
-                CloseHandle(token);
-            }
-
-            if (!elevated) {
-                // Not admin — re-launch this exact command line as admin.
-                // GetCommandLineW() returns the full command line string
-                // that Windows used to launch this process (including exe
-                // path and all arguments).
-                //
-                // In Python, this would be like:
-                //   subprocess.run(sys.argv, shell=True, runas='admin')
-                //
-                // Docs: https://learn.microsoft.com/en-us/windows/win32/
-                //   api/processenv/nf-processenv-getcommandlinew
-                wchar_t exe_path[MAX_PATH] = {};
-                GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-
-                // Rebuild args: "scan [drive] [--rw]"
-                std::wstring args = L"scan";
-                for (int i = 2; i < argc; i++) {
-                    args += L" ";
-                    args += argv[i];
-                }
-
-                SHELLEXECUTEINFOW sei = {};
-                sei.cbSize = sizeof(sei);
-                sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-                sei.lpVerb = L"runas";      // Triggers UAC elevation
-                sei.lpFile = exe_path;
-                sei.lpParameters = args.c_str();
-                sei.nShow = SW_SHOWNORMAL;  // Show the elevated console
-
-                if (!ShellExecuteExW(&sei)) {
-                    fprintf(stderr, "  Error: Administrator access required for scanning.\n");
-                    fprintf(stderr, "  Run this command from an elevated prompt, or accept the UAC dialog.\n");
-                    return 1;
-                }
-
-                // Wait for the elevated process to finish
-                WaitForSingleObject(sei.hProcess, INFINITE);
-                DWORD exit_code = 0;
-                GetExitCodeProcess(sei.hProcess, &exit_code);
-                CloseHandle(sei.hProcess);
-                return static_cast<int>(exit_code);
-            }
-        }
-
-        auto partitions = scan_ext4_partitions();
-
-        if (partitions.empty()) {
-            printf("  No ext4 partitions found.\n");
-            printf("  Make sure your Linux disk is connected.\n");
-            return 0;
-        }
-
-        // Build results list from the scan
-        struct ScanResult {
-            std::string display;
-            std::string device_path;
-        };
-        std::vector<ScanResult> results;
-
-        for (auto& p : partitions) {
-            ScanResult r;
-            r.display = to_utf8(p.display_name.c_str());
-            r.device_path = to_utf8(p.device_path.c_str());
-            results.push_back(r);
-        }
-
-        // Display partitions
-        printf("\n  ext4 partitions found:\n\n");
-        for (size_t i = 0; i < results.size(); i++) {
-            printf("    [%zu] %s\n", i + 1, results[i].display.c_str());
-        }
-        printf("\n  Select partition (1-%zu, or 0 to cancel): ",
-               results.size());
-
-        char input[16] = {};
-        if (!fgets(input, sizeof(input), stdin)) return 1;
-        int choice = atoi(input);
-        if (choice < 1 || choice > static_cast<int>(results.size())) {
-            printf("  Cancelled.\n");
-            return 0;
-        }
-
-        auto& selected = results[choice - 1];
-
-        // Auto-select drive letter if not specified
-        if (drive.empty()) {
-            DWORD used = GetLogicalDrives();
-            for (char letter = 'Z'; letter >= 'D'; letter--) {
-                int bit = letter - 'A';
-                if (!(used & (1 << bit))) {
-                    drive = std::string(1, letter);
-                    break;
-                }
-            }
-            if (drive.empty()) {
-                fprintf(stderr, "  Error: no free drive letter\n");
-                return 1;
-            }
-        }
-
-        // Send MOUNT_PARTITION command
-        std::string cmd = "MOUNT_PARTITION " + drive + " "
-                        + (rw ? "RW" : "RO") + " " + selected.device_path;
-        return send_and_print(cmd);
-    }
-
-    fprintf(stderr, "  Unknown subcommand: %ls\n", subcmd.c_str());
-    fprintf(stderr, "  Available: mount, unmount, status, scan, quit\n");
-    return 1;
 }

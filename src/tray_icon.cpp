@@ -182,8 +182,10 @@ void TrayIcon::ShowContextMenu()
     // "Open" item at the top — launches the interactive terminal.
     // MF_DEFAULT makes it bold, signaling it's the "main action"
     // (same as what double-click does).
+#ifndef EXT4W_CLI_ONLY
     AppendMenuW(menu, MF_STRING | MF_DEFAULT, IDM_OPEN, L"Open Ext4Windows");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+#endif
 
     // Add active mounts
     std::string status = manager_.Status();
@@ -375,6 +377,9 @@ LRESULT CALLBACK TrayIcon::WndProc(HWND hwnd, UINT msg,
 
 void TrayIcon::LaunchInteractive()
 {
+#ifdef EXT4W_CLI_ONLY
+    return;   // this build has no window to open
+#endif
     wchar_t exe_path[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
 

@@ -25,8 +25,10 @@
 #include "debug_log.hpp"
 #include "server.hpp"
 #include "client.hpp"
+#ifndef EXT4W_CLI_ONLY
 #include "interactive.hpp"
 #include "gui/gui_main.hpp"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -48,62 +50,75 @@ static BOOL WINAPI console_ctrl_handler(DWORD type)
     return FALSE;
 }
 
-static void print_banner()
+// Name the user typed: "ext4windows" or "ext4w" for the terminal-only build.
+static std::string program_name()
 {
-    printf("\n");
-    printf("  ___________         __     _____  __      __.__            .___\n");
-    printf("  \\_   _____/__  ____/  |_  /  |  |/  \\    /  \\__| ____    __| _/______  _  ________\n");
-    printf("   |    __)_\\  \\/  /\\   __\\/   |  |\\   \\/\\/   /  |/    \\  / __ |/  _ \\ \\/ \\/ /  ___/\n");
-    printf("   |        \\>    <  |  | /    ^   /\\        /|  |   |  \\/ /_/ (  <_> )     /\\___ \\\n");
-    printf("  /_______  /__/\\_ \\ |__| \\____   |  \\__/\\  / |__|___|  /\\____ |\\____/ \\/\\_//____  >\n");
-    printf("          \\/      \\/           |__|       \\/          \\/      \\/                 \\/\n");
-    printf("\n");
-    printf("  Mount ext4 Linux drives on Windows\n");
-    printf("  github.com/Mateuscruz19/Ext4Windows\n");
-    printf("\n");
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring name = path;
+    name = name.substr(name.find_last_of(L"\\/") + 1);
+    name = name.substr(0, name.rfind(L'.'));
+    std::string result;
+    for (wchar_t c : name)
+        result += c < 128 ? static_cast<char>(c) : '?';
+    return result;
 }
 
-static void print_welcome()
+static void print_usage(FILE* out)
 {
-    print_banner();
-    printf("  HOW TO USE:\n");
-    printf("  1. Choose an ext4 image file (.img)\n");
-    printf("  2. Pick a drive letter (or let us pick one)\n");
-    printf("  3. Access your Linux files in File Explorer!\n");
-    printf("\n");
-    printf("  TIP: You can drag and drop a file into this window.\n");
-    printf("\n");
-    printf("  --------------------------------------------------------\n");
-    printf("\n");
+    const std::string name = program_name();
+    const char* p = name.c_str();
+    fprintf(out, "Ext4Windows %s - use Linux ext4 disks and images as Windows drives\n\n", EXT4W_VERSION);
+    fprintf(out, "Usage:\n");
+    fprintf(out, "  %s mount <source>... [drive:] [--rw] [--json]\n", p);
+    fprintf(out, "  %s unmount <drive:>... | --all\n", p);
+    fprintf(out, "  %s status [--json]\n", p);
+    fprintf(out, "  %s scan [--json]          List ext4 partitions (asks for Administrator)\n", p);
+    fprintf(out, "  %s quit                   Unmount everything and stop the server\n", p);
+    fprintf(out, "  %s version | help\n\n", p);
+    fprintf(out, "A source is an image file or a partition shown by scan, such as disk0:2.\n");
+    fprintf(out, "Without a drive letter, the first free one from Z: down is used.\n");
+    fprintf(out, "Drives stay mounted in the background and the terminal is free right away.\n\n");
+    fprintf(out, "Options:\n");
+    fprintf(out, "  --rw               Allow writing (default: read-only)\n");
+    fprintf(out, "  --json             Print JSON for scripts\n");
+    fprintf(out, "  -f, --foreground   Keep the drive only until Ctrl+C\n");
+    fprintf(out, "  --debug            Print a detailed log to stderr\n\n");
+    fprintf(out, "Exit codes: 0 ok, 1 failed, 2 wrong usage, 3 no server, 4 no Administrator\n\n");
+    fprintf(out, "Examples:\n");
+    fprintf(out, "  %s mount C:\\linux.img Z:\n", p);
+    fprintf(out, "  %s mount disk0:2 --rw\n", p);
+    fprintf(out, "  %s unmount Z:\n", p);
+#ifndef EXT4W_CLI_ONLY
+    fprintf(out, "\nRun %s without arguments to open the window.\n", p);
+#endif
 }
 
-static void print_usage()
+#ifdef EXT4W_CLI_ONLY
+// Shown when ext4w runs without a command. Plain text in the terminal's own
+// colors. R"(...)" is a raw string: backslashes in it are just backslashes.
+static void print_start_screen()
 {
-    print_banner();
-    printf("  USAGE:\n");
-    printf("    ext4windows mount <path> [drive:] [--rw]   Mount via background server\n");
-    printf("    ext4windows unmount <drive:>                Unmount a drive\n");
-    printf("    ext4windows status                         Show active mounts\n");
-    printf("    ext4windows quit                           Stop server and unmount all\n");
-    printf("\n");
-    printf("  LEGACY (blocking, no server):\n");
-    printf("    ext4windows <image-file> [drive:] [--rw]   Mount and block terminal\n");
-    printf("    ext4windows --scan [drive:]                Detect ext4 partitions\n");
-    printf("\n");
-    printf("  EXAMPLES:\n");
-    printf("    ext4windows mount C:\\linux.img Z: --rw    Mount image (background)\n");
-    printf("    ext4windows status                        Show what's mounted\n");
-    printf("    ext4windows unmount Z:                    Unmount Z:\n");
-    printf("    ext4windows C:\\linux.img Z:               Legacy blocking mode\n");
-    printf("\n");
-    printf("  OPTIONS:\n");
-    printf("    --rw      Mount with read-write access (default: read-only)\n");
-    printf("    --debug   Print detailed debug log to stderr\n");
-    printf("    --scan    List ext4 partitions (legacy mode)\n");
-    printf("\n");
-    printf("  Run without arguments for interactive mode.\n");
-    printf("\n");
+    printf("%s", R"(
+  ___     _   _ _
+ | __|_ _| |_| | |
+ | _|\ \ /  _|_  _|
+ |___/_\_\\__| |_|
+ __      ___         _
+ \ \    / (_)_ _  __| |_____ __ _____
+  \ \/\/ /| | ' \/ _` / _ \ V  V (_-<
+   \_/\_/ |_|_||_\__,_\___/\_/\_//__/
+)");
+    const std::string name = program_name();
+    const char* p = name.c_str();
+    printf("\n Linux ext4 disks on Windows  v%s\n\n", EXT4W_VERSION);
+    printf("   %s mount linux.img Z:\n", p);
+    printf("   %s status\n", p);
+    printf("   %s scan\n", p);
+    printf("   %s unmount Z:\n\n", p);
+    printf(" All commands: %s help\n\n", p);
 }
+#endif
 
 // Find the first available drive letter, starting from Z: going down.
 // Returns L'\0' if none found.
@@ -567,81 +582,6 @@ static bool is_elevated()
     return elevated != FALSE;
 }
 
-// Launch an elevated subprocess to scan for partitions.
-// The subprocess writes results to a temp file, which we read back.
-static std::vector<PartitionInfo> scan_with_elevation()
-{
-    std::vector<PartitionInfo> results;
-
-    wchar_t temp_dir[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH, temp_dir);
-    std::wstring temp_file = std::wstring(temp_dir) + L"ext4windows_scan.txt";
-    DeleteFileW(temp_file.c_str());
-
-    wchar_t exe_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-
-    std::wstring args = L"--scan-save \"" + temp_file + L"\"";
-
-    printf("  %s\n", tr(
-        "Requesting Administrator access to scan disks...",
-        "Solicitando acesso de Administrador para escanear discos..."));
-    printf("\n");
-
-    SHELLEXECUTEINFOW sei = {};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"runas";
-    sei.lpFile = exe_path;
-    sei.lpParameters = args.c_str();
-    sei.nShow = SW_HIDE;
-
-    if (!ShellExecuteExW(&sei)) {
-        DWORD err = GetLastError();
-        if (err == ERROR_CANCELLED) {
-            printf("  %s\n", tr(
-                "Administrator access was denied.",
-                "Acesso de Administrador foi negado."));
-        }
-        return results;
-    }
-
-    WaitForSingleObject(sei.hProcess, 30000);
-    CloseHandle(sei.hProcess);
-
-    FILE* f = _wfopen(temp_file.c_str(), L"r, ccs=UTF-8");
-    if (!f)
-        return results;
-
-    wchar_t line[512];
-    while (fgetws(line, 512, f)) {
-        size_t len = wcslen(line);
-        if (len > 0 && line[len - 1] == L'\n')
-            line[len - 1] = L'\0';
-
-        wchar_t* ctx = nullptr;
-        wchar_t* dev = wcstok(line, L"|", &ctx);
-        wchar_t* disp = wcstok(nullptr, L"|", &ctx);
-        wchar_t* sz = wcstok(nullptr, L"|", &ctx);
-        wchar_t* dk = wcstok(nullptr, L"|", &ctx);
-        wchar_t* pn = wcstok(nullptr, L"|", &ctx);
-
-        if (dev && disp && sz && dk && pn) {
-            PartitionInfo info;
-            info.device_path = dev;
-            info.display_name = disp;
-            info.size_bytes = _wcstoui64(sz, nullptr, 10);
-            info.disk_number = _wtoi(dk);
-            info.partition_number = _wtoi(pn);
-            results.push_back(info);
-        }
-    }
-
-    fclose(f);
-    DeleteFileW(temp_file.c_str());
-    return results;
-}
-
 // Launch an elevated subprocess to open a device handle and duplicate it
 // into this (non-admin) process. Returns the duplicated HANDLE or
 // INVALID_HANDLE_VALUE on failure.
@@ -775,266 +715,115 @@ static int do_scan_save(const wchar_t* output_path)
     return 0;
 }
 
-// Scan for ext4 partitions and list them. Handles elevation automatically.
-static int do_scan(const wchar_t* mount_point, bool interactive,
-                   bool read_only)
+// Keep the drive mounted by this process until Ctrl+C, without the server.
+static int mount_foreground(const CliArgs& args)
 {
-    printf("\n");
-    printf("  %s\n", tr(
-        "Scanning for ext4 partitions...",
-        "Buscando particoes ext4..."));
-    printf("\n");
-
-    // Scan for partitions — elevates automatically if needed
-    std::vector<PartitionInfo> partitions;
-    if (is_elevated()) {
-        partitions = scan_ext4_partitions();
-    } else {
-        partitions = scan_with_elevation();
+    wchar_t letter = args.drives.empty() ? find_free_drive_letter() : args.drives[0];
+    if (!letter) {
+        fprintf(stderr, "error: no free drive letter\n");
+        return EXIT_FAILED;
     }
+    const wchar_t mount_point[] = { letter, L':', L'\0' };
+    const std::wstring& source = args.sources[0];
 
-    if (partitions.empty()) {
-        printf("  %s\n", tr(
-            "No ext4 partitions found.",
-            "Nenhuma particao ext4 encontrada."));
-        if (interactive) pause_before_exit();
-        return 1;
-    }
+    int disk = 0, partition = 0;
+    std::wstring device = source;
+    if (parse_disk(source, disk, partition))
+        device = disk_device_path(disk, partition);
+    int rc = is_device_path(device.c_str())
+        ? run_partition(device.c_str(), source.c_str(), mount_point, false, !args.read_write)
+        : run(source.c_str(), mount_point, false, !args.read_write);
+    return rc == 0 ? EXIT_OK : EXIT_FAILED;
+}
 
-    printf("  %s\n", tr(
-        "Found ext4 partitions:",
-        "Particoes ext4 encontradas:"));
-    printf("\n");
+// Start this .exe again with other arguments, without a console, and return.
+static bool relaunch_detached(const std::wstring& arguments)
+{
+    wchar_t exe_path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    std::wstring cmd = L"\"" + std::wstring(exe_path) + L"\" " + arguments;
+    if (g_debug)
+        cmd += L" --debug";
 
-    for (size_t i = 0; i < partitions.size(); i++) {
-        wprintf(L"    [%zu] %s\n", i + 1, partitions[i].display_name.c_str());
-    }
-    printf("\n");
-
-    if (!interactive) {
-        // CLI --scan mode: auto-mount first partition
-        if (partitions.size() > 1) {
-            wprintf(L"  %s %s\n", tr(
-                L"Multiple partitions found. Using first:",
-                L"Multiplas particoes encontradas. Usando a primeira:"),
-                partitions[0].display_name.c_str());
-        }
-        return run_partition(partitions[0].device_path.c_str(),
-                             partitions[0].display_name.c_str(),
-                             mount_point, false, read_only);
-    }
-
-    // Interactive mode: let user pick
-    printf("  %s\n", tr(
-        "Choose a partition (or 0 to cancel):",
-        "Escolha uma particao (ou 0 para cancelar):"));
-    printf("\n");
-    printf("  > ");
-    fflush(stdout);
-
-    wchar_t input[64] = {};
-    if (!read_line(input, 64))
-        return -1;
-
-    int num = _wtoi(input);
-    if (num <= 0 || num > (int)partitions.size()) {
-        printf("\n  %s\n", tr("Cancelled.", "Cancelado."));
-        return -1;
-    }
-
-    size_t choice = (size_t)(num - 1);
-    auto& part = partitions[choice];
-
-    wprintf(L"\n  %s %s\n", tr(L"Selected:", L"Selecionado:"),
-            part.display_name.c_str());
-
-    return run_partition(part.device_path.c_str(),
-                         part.display_name.c_str(),
-                         mount_point, interactive, read_only);
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe_path, cmd.data(), nullptr, nullptr, FALSE,
+                        DETACHED_PROCESS, nullptr, nullptr, &si, &pi))
+        return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
 }
 
 int wmain(int argc, wchar_t* argv[])
 {
-    // ── Parse global flags first ─────────────────────────────
-    // Scan ALL arguments for --debug before doing anything else.
-    // This way "--debug" works in any position:
-    //   ext4windows --debug mount test.img
-    //   ext4windows mount test.img --debug
-    //
-    // In Python, this would be like argparse with a global flag
-    // that doesn't depend on subcommand position.
-    for (int i = 1; i < argc; i++) {
-        if (wcscmp(argv[i], L"--debug") == 0)
+    std::vector<std::wstring> args(argv + 1, argv + argc);
+
+    // Commands that Ext4Windows uses to call itself. Not for users.
+    std::vector<std::wstring> internal;
+    for (const auto& arg : args) {
+        if (arg == L"--debug")
             g_debug = true;
+        else
+            internal.push_back(arg);
     }
-
-    // ── Find the subcommand (skipping flags) ─────────────────
-    // Look for the first non-flag argument to determine what mode
-    // we're in. This lets flags appear before or after the subcommand:
-    //   ext4windows --debug mount ...
-    //   ext4windows mount --debug ...
-    // Both work the same way.
-    int subcmd_idx = 0;  // index of the subcommand in argv (0 = none found)
-    for (int i = 1; i < argc; i++) {
-        if (argv[i][0] != L'-') {
-            subcmd_idx = i;
-            break;
-        }
-        // Special case: flags that ARE the subcommand
-        if (wcscmp(argv[i], L"--help") == 0 || wcscmp(argv[i], L"-h") == 0 ||
-            wcscmp(argv[i], L"/?") == 0 ||
-            wcscmp(argv[i], L"--server") == 0 ||
-            wcscmp(argv[i], L"--server-daemon") == 0 ||
-            wcscmp(argv[i], L"--scan-save") == 0 ||
-            wcscmp(argv[i], L"--open-device") == 0 ||
-            wcscmp(argv[i], L"--scan") == 0 ||
-            wcscmp(argv[i], L"--tui") == 0) {
-            subcmd_idx = i;
-            break;
-        }
-    }
-
-    // CLI mode: ext4windows <image> [drive] or ext4windows --scan [drive]
-    if (argc >= 2 && subcmd_idx > 0) {
-        const wchar_t* subcmd = argv[subcmd_idx];
-
-        // Check for --help / -h / /?
-        if (wcscmp(subcmd, L"--help") == 0 ||
-            wcscmp(subcmd, L"-h") == 0 ||
-            wcscmp(subcmd, L"/?") == 0) {
-            print_usage();
-            return 0;
-        }
-
-        // Server mode: relaunch as detached background process and exit
-        if (wcscmp(subcmd, L"--server") == 0) {
-            wchar_t exe_path[MAX_PATH] = {};
-            GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-
-            std::wstring cmd = L"\"" + std::wstring(exe_path) + L"\" --server-daemon";
-            for (int i = 2; i < argc; i++) {
-                cmd += L" ";
-                cmd += argv[i];
-            }
-
-            STARTUPINFOW si = { sizeof(si) };
-            PROCESS_INFORMATION pi = {};
-            if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr,
-                               FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS,
-                               nullptr, nullptr, &si, &pi)) {
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
-            }
-            return 0;  // Exit immediately — terminal closes
-        }
-
-        // Actual server process (launched detached by --server above)
-        if (wcscmp(subcmd, L"--server-daemon") == 0) {
+    if (!internal.empty()) {
+        const std::wstring& name = internal[0];
+        if (name == L"--server")          // autostart entry
+            return relaunch_detached(L"--server-daemon") ? EXIT_OK : EXIT_FAILED;
+        if (name == L"--server-daemon")
             return run_server();
+        if (name == L"--scan-save" && internal.size() >= 2)
+            return do_scan_save(internal[1].c_str());
+        if (name == L"--open-device" && internal.size() >= 4) {
+            bool rw = internal.size() > 4 && internal[4] == L"--rw";
+            return do_open_device(internal[1].c_str(),
+                                  static_cast<DWORD>(_wtoi(internal[2].c_str())),
+                                  internal[3].c_str(), !rw);
         }
-
-        // Client subcommands: mount, unmount, status, scan, quit
-        // Note: g_debug is already set at the top, no need to re-parse.
-        if (wcscmp(subcmd, L"mount") == 0 ||
-            wcscmp(subcmd, L"unmount") == 0 ||
-            wcscmp(subcmd, L"status") == 0 ||
-            wcscmp(subcmd, L"scan") == 0 ||
-            wcscmp(subcmd, L"quit") == 0) {
-            return client_main(argc, argv);
-        }
-
-        // Internal command: --scan-save <file> (elevated subprocess)
-        if (wcscmp(subcmd, L"--scan-save") == 0 && argc >= 3) {
-            return do_scan_save(argv[subcmd_idx + 1]);
-        }
-
-        // Internal command: --open-device <path> <pid> <file> [--rw]
-        if (wcscmp(subcmd, L"--open-device") == 0 && argc >= 5) {
-            bool rw = false;
-            for (int i = 5; i < argc; i++) {
-                if (wcscmp(argv[i], L"--rw") == 0) rw = true;
-            }
-            return do_open_device(argv[subcmd_idx + 1],
-                                  static_cast<DWORD>(_wtoi(argv[subcmd_idx + 2])),
-                                  argv[subcmd_idx + 3], !rw);
-        }
-
-        // Parse CLI flags for legacy mode
-        bool cli_read_only = true;
-        bool cli_scan = false;
-        for (int i = 1; i < argc; i++) {
-            if (wcscmp(argv[i], L"--rw") == 0)
-                cli_read_only = false;
-            if (wcscmp(argv[i], L"--scan") == 0)
-                cli_scan = true;
-        }
-
-        // Find the mount point argument: first non-flag arg that looks
-        // like a drive letter (e.g. "Z:" or "Z")
-        wchar_t mount_buf[8] = {};
-        const wchar_t* image_path = nullptr;
-
-        for (int i = 1; i < argc; i++) {
-            // Skip flags
-            if (argv[i][0] == L'-')
-                continue;
-
-            // Check if it looks like a drive letter (1 or 2 chars, A-Z)
-            size_t len = wcslen(argv[i]);
-            wchar_t first = towupper(argv[i][0]);
-            if (len <= 2 && first >= L'A' && first <= L'Z' &&
-                (len == 1 || argv[i][1] == L':')) {
-                swprintf(mount_buf, 8, L"%c:", first);
-            } else if (!image_path) {
-                // It's the image path (first non-flag, non-drive arg)
-                image_path = argv[i];
-            }
-        }
-
-        // Auto-pick drive letter if none specified
-        if (mount_buf[0] == L'\0') {
-            wchar_t letter = find_free_drive_letter();
-            if (!letter) {
-                printf("  %s\n", tr(
-                    "Error: no free drive letters available.",
-                    "Erro: nenhuma letra de drive disponivel."));
-                return 1;
-            }
-            swprintf(mount_buf, 8, L"%c:", letter);
-        }
-
-        print_banner();
-
-        if (cli_scan) {
-            // --scan mode: auto-detect ext4 partitions
-            return do_scan(mount_buf, false, cli_read_only);
-        }
-
-        if (!image_path) {
-            print_usage();
-            return 1;
-        }
-
-        // If the path looks like a device path, mount as partition
-        if (is_device_path(image_path)) {
-            return run_partition(image_path, image_path, mount_buf,
-                                false, cli_read_only);
-        }
-
-        return run(image_path, mount_buf, false, cli_read_only);
-    }
-
-    // GUI mode: no arguments — launch the graphical interface.
-    // This is the main user experience when someone double-clicks the exe.
-    // The GUI uses WebView2 (Chromium embedded browser) with an HTML
-    // interface that communicates with the server via the same pipe protocol.
-    //
-    // Use --tui to force the old terminal-based interactive mode:
-    //   ext4windows --tui
-    for (int i = 1; i < argc; i++) {
-        if (wcscmp(argv[i], L"--tui") == 0)
+#ifndef EXT4W_CLI_ONLY
+        if (name == L"--gui")
+            return gui_main();
+        if (name == L"--tui")
             return interactive_main();
+#endif
     }
 
-    return gui_main();
+    const CliArgs cli = parse_cli(args);
+    if (!cli.error.empty()) {
+        fwprintf(stderr, L"error: %ls\n", cli.error.c_str());
+        fprintf(stderr, "Try: %s help\n", program_name().c_str());
+        return EXIT_USAGE;
+    }
+
+    switch (cli.command) {
+    case Command::Help:
+        print_usage(stdout);
+        return EXIT_OK;
+    case Command::Version:
+        printf("%s\n", EXT4W_VERSION);
+        return EXIT_OK;
+    case Command::None:
+#ifdef EXT4W_CLI_ONLY
+        print_start_screen();
+        return EXIT_OK;
+#else
+    {
+        // More than one process on this console means a terminal started us.
+        // Open the window in a new process so the terminal is not blocked.
+        DWORD ids[2];
+        if (GetConsoleProcessList(ids, 2) > 1 && relaunch_detached(L"--gui"))
+            return EXIT_OK;
+        return gui_main();
+    }
+#endif
+    case Command::Mount:
+        if (cli.foreground)
+            return mount_foreground(cli);
+        break;
+    default:
+        break;
+    }
+    return client_main(cli);
 }

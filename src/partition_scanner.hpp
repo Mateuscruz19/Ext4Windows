@@ -33,3 +33,8 @@ struct PartitionInfo {
 // Scan all physical disks and return partitions that look like they could
 // be ext4 (Linux partitions without a Windows drive letter).
 std::vector<PartitionInfo> scan_ext4_partitions();
+
+// Same scan, but asks for Administrator access when this process has none.
+// Prints nothing. Returns ERROR_SUCCESS, ERROR_CANCELLED when the user refuses
+// the prompt, or another Windows error code.
+DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results);

@@ -17,6 +17,7 @@
 #include "partition_scanner.hpp"
 #include "debug_log.hpp"
 
+#include <shellapi.h>
 #include <cstdio>
 #include <cstring>
 
@@ -213,4 +214,88 @@ std::vector<PartitionInfo> scan_ext4_partitions()
     }
 
     return results;
+}
+
+static bool is_process_elevated()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return false;
+    TOKEN_ELEVATION elevation = {};
+    DWORD size = sizeof(elevation);
+    bool elevated = GetTokenInformation(token, TokenElevation, &elevation,
+                                        sizeof(elevation), &size) &&
+                    elevation.TokenIsElevated;
+    CloseHandle(token);
+    return elevated;
+}
+
+DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results)
+{
+    if (is_process_elevated()) {
+        results = scan_ext4_partitions();
+        return ERROR_SUCCESS;
+    }
+
+    // Windows cannot raise a running process to Administrator. Run a hidden
+    // copy of this .exe that can read the disks and leaves the list in a file.
+    wchar_t temp_dir[MAX_PATH] = {};
+    wchar_t temp_file[MAX_PATH] = {};
+    if (!GetTempPathW(MAX_PATH, temp_dir) ||
+        !GetTempFileNameW(temp_dir, L"e4w", 0, temp_file))
+        return GetLastError();
+
+    wchar_t exe_path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    std::wstring args = L"--scan-save \"" + std::wstring(temp_file) + L"\"";
+
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = exe_path;
+    sei.lpParameters = args.c_str();
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei)) {
+        DWORD err = GetLastError();
+        DeleteFileW(temp_file);
+        return err;
+    }
+
+    DWORD wait = WaitForSingleObject(sei.hProcess, 60000);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(sei.hProcess, &exit_code);
+    CloseHandle(sei.hProcess);
+    if (wait != WAIT_OBJECT_0 || exit_code != 0) {
+        DeleteFileW(temp_file);
+        return wait == WAIT_TIMEOUT ? WAIT_TIMEOUT : ERROR_READ_FAULT;
+    }
+
+    FILE* f = _wfopen(temp_file, L"r, ccs=UTF-8");
+    if (!f) {
+        DeleteFileW(temp_file);
+        return ERROR_READ_FAULT;
+    }
+    wchar_t line[512];
+    while (fgetws(line, 512, f)) {
+        // device path|display name|size|disk|partition
+        wchar_t* ctx = nullptr;
+        wchar_t* dev = wcstok(line, L"|\n", &ctx);
+        wchar_t* name = wcstok(nullptr, L"|\n", &ctx);
+        wchar_t* size = wcstok(nullptr, L"|\n", &ctx);
+        wchar_t* disk = wcstok(nullptr, L"|\n", &ctx);
+        wchar_t* number = wcstok(nullptr, L"|\n", &ctx);
+        if (!number)
+            continue;
+        PartitionInfo info;
+        info.device_path = dev;
+        info.display_name = name;
+        info.size_bytes = _wcstoui64(size, nullptr, 10);
+        info.disk_number = _wtoi(disk);
+        info.partition_number = _wtoi(number);
+        results.push_back(info);
+    }
+    fclose(f);
+    DeleteFileW(temp_file);
+    return ERROR_SUCCESS;
 }

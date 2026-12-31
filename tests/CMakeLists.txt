@@ -42,6 +42,11 @@ target_include_directories(test_format_size PRIVATE ${TEST_INCLUDES})
 target_link_libraries(test_format_size PRIVATE catch2_main)
 target_compile_definitions(test_format_size PRIVATE UNICODE _UNICODE NOMINMAX)
 
+add_executable(test_cli_args test_cli_args.cpp)
+target_include_directories(test_cli_args PRIVATE ${TEST_INCLUDES})
+target_link_libraries(test_cli_args PRIVATE catch2_main)
+target_compile_definitions(test_cli_args PRIVATE UNICODE _UNICODE NOMINMAX)
+
 # --- Integration tests (need lwext4 + block device code) ---
 
 add_executable(test_blockdev
@@ -65,5 +70,6 @@ add_test(NAME string_utils  COMMAND test_string_utils)
 add_test(NAME timestamps    COMMAND test_timestamps)
 add_test(NAME permissions   COMMAND test_permissions)
 add_test(NAME format_size   COMMAND test_format_size)
+add_test(NAME cli_args      COMMAND test_cli_args)
 add_test(NAME blockdev      COMMAND test_blockdev)
 add_test(NAME modern_ext4   COMMAND test_modern_ext4)
