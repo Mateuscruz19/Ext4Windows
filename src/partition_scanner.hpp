@@ -17,6 +17,7 @@
 #pragma once
 
 #include <windows.h>
+#include <winioctl.h>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -41,3 +42,8 @@ DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results);
 
 // True when the disk, partition or image at this path has the ext4 magic number
 bool check_ext4_superblock(const wchar_t* device_path);
+
+// Linux partitions in the partition table of one disk (MBR or GPT). They may
+// hold something other than ext4.
+std::vector<PartitionInfo> find_linux_partitions(const DRIVE_LAYOUT_INFORMATION_EX& layout,
+                                                 int disk);

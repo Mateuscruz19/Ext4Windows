@@ -18,6 +18,7 @@
 #include "server.hpp"
 #include "partition_scanner.hpp"
 #include "debug_log.hpp"
+#include "platform.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -380,12 +381,11 @@ void TrayIcon::LaunchInteractive()
 #ifdef EXT4W_CLI_ONLY
     return;   // this build has no window to open
 #endif
-    wchar_t exe_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    const std::wstring exe = ext4windows::exe_path();
 
     // Quote the path in case it contains spaces
     std::wstring cmd = L"\"";
-    cmd += exe_path;
+    cmd += exe;
     cmd += L"\"";
 
     STARTUPINFOW si = {};
@@ -393,7 +393,7 @@ void TrayIcon::LaunchInteractive()
     PROCESS_INFORMATION pi = {};
 
     if (CreateProcessW(
-            exe_path,
+            exe.c_str(),
             const_cast<LPWSTR>(cmd.c_str()),
             nullptr, nullptr,
             FALSE,
@@ -441,8 +441,7 @@ void TrayIcon::ViewLogs()
         }
     }
 
-    ShellExecuteW(nullptr, L"open", log_path.c_str(),
-                  nullptr, nullptr, SW_SHOWNORMAL);
+    ext4windows::open_with_windows(log_path);
     dbg("TrayIcon: opened log file");
 }
 
@@ -476,7 +475,7 @@ void TrayIcon::ViewLogs()
 // Registry path and value name
 static const wchar_t* RUN_KEY =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t* RUN_VALUE = L"Ext4Windows";
+static const wchar_t* RUN_VALUE = ext4windows::APP_NAME;
 
 bool TrayIcon::IsAutoStartEnabled()
 {
@@ -512,13 +511,10 @@ void TrayIcon::ToggleAutoStart()
     } else {
         // Add the registry value → enable auto-start
         // Get the path to our own exe
-        wchar_t exe_path[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-
         // The value is: "path\to\ext4windows.exe" --server
         // This tells Windows to run our server on login.
         std::wstring cmd = L"\"";
-        cmd += exe_path;
+        cmd += ext4windows::exe_path();
         cmd += L"\" --server";
 
         HKEY key;

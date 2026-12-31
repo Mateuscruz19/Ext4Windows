@@ -82,23 +82,48 @@ target_link_libraries(test_filesystem PRIVATE catch2_main lwext4 WinFsp::WinFsp)
 target_compile_definitions(test_filesystem PRIVATE UNICODE _UNICODE NOMINMAX)
 add_dependencies(test_filesystem winfsp_dll_for_tests)
 
-# Same program as ext4w, but with its own server, so running the tests never
-# touches the drives of an installed copy
-get_target_property(_ext4w_sources ext4w SOURCES)
-list(TRANSFORM _ext4w_sources PREPEND "${CMAKE_SOURCE_DIR}/")
-add_executable(ext4w_test ${_ext4w_sources})
-target_include_directories(ext4w_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(ext4w_test PRIVATE lwext4 WinFsp::WinFsp)
-target_compile_definitions(ext4w_test PRIVATE
-    UNICODE _UNICODE NOMINMAX EXT4W_CLI_ONLY EXT4W_TEST_INSTANCE)
-add_dependencies(ext4w_test winfsp_dll_for_tests)
+# The app and ext4w again, but with their own server, settings and no
+# Administrator prompts, so tests never touch an installed copy
+foreach(app ext4w ext4windows)
+    get_target_property(_sources ${app} SOURCES)
+    list(TRANSFORM _sources PREPEND "${CMAKE_SOURCE_DIR}/")
+    add_executable(${app}_test ${_sources})
+    target_include_directories(${app}_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(${app}_test PRIVATE lwext4 WinFsp::WinFsp)
+    target_compile_definitions(${app}_test PRIVATE UNICODE _UNICODE NOMINMAX EXT4W_TEST_INSTANCE)
+    add_dependencies(${app}_test winfsp_dll_for_tests)
+endforeach()
+target_compile_definitions(ext4w_test PRIVATE EXT4W_CLI_ONLY)
+target_link_libraries(ext4windows_test PRIVATE WebView2::WebView2)
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/ext4windows.rc PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_SOURCE_DIR}/assets/gui.html;${CMAKE_SOURCE_DIR}/assets/ext4windows.ico")
 
-# Runs ext4w_test.exe the way a user would and checks output and exit codes
-add_executable(test_cli_run test_cli_run.cpp ${CMAKE_SOURCE_DIR}/src/blockdev_file.cpp)
-target_include_directories(test_cli_run PRIVATE ${TEST_INCLUDES})
-target_link_libraries(test_cli_run PRIVATE catch2_main lwext4)
-target_compile_definitions(test_cli_run PRIVATE UNICODE _UNICODE NOMINMAX EXT4W_TEST_INSTANCE)
-add_dependencies(test_cli_run ext4w_test ext4windows)
+# Tests that run those programs the way a user does
+function(add_program_test name)
+    add_executable(${name} ${name}.cpp ${CMAKE_SOURCE_DIR}/src/blockdev_file.cpp ${ARGN})
+    target_include_directories(${name} PRIVATE ${TEST_INCLUDES})
+    target_link_libraries(${name} PRIVATE catch2_main lwext4)
+    target_compile_definitions(${name} PRIVATE UNICODE _UNICODE NOMINMAX EXT4W_TEST_INSTANCE)
+    target_compile_options(${name} PRIVATE /utf-8)
+    add_dependencies(${name} ext4w_test ext4windows_test)
+endfunction()
+
+set(_src ${CMAKE_SOURCE_DIR}/src)
+add_program_test(test_cli_run)
+add_program_test(test_tui ${_src}/gui/gui_stub.cpp)
+add_program_test(test_tray ${_src}/tray_icon.cpp ${_src}/server.cpp ${_src}/partition_scanner.cpp
+    ${_src}/ext4_filesystem.cpp ${_src}/blockdev_partition.cpp)
+target_link_libraries(test_tray PRIVATE WinFsp::WinFsp)
+
+# The window, with the real page inside
+add_program_test(test_gui ${_src}/partition_scanner.cpp ${_src}/ext4windows.rc)
+target_link_libraries(test_gui PRIVATE WebView2::WebView2)
+
+# Partition tables
+add_executable(test_partitions test_partitions.cpp ${_src}/partition_scanner.cpp)
+target_include_directories(test_partitions PRIVATE ${TEST_INCLUDES})
+target_link_libraries(test_partitions PRIVATE catch2_main)
+target_compile_definitions(test_partitions PRIVATE UNICODE _UNICODE NOMINMAX)
 
 # Register all tests with CTest
 enable_testing()
@@ -111,7 +136,11 @@ add_test(NAME cli_args      COMMAND test_cli_args)
 add_test(NAME blockdev      COMMAND test_blockdev)
 add_test(NAME modern_ext4   COMMAND test_modern_ext4)
 add_test(NAME filesystem    COMMAND test_filesystem)
+add_test(NAME partitions    COMMAND test_partitions)
 add_test(NAME cli_run       COMMAND test_cli_run)
+add_test(NAME tui           COMMAND test_tui)
+add_test(NAME tray          COMMAND test_tray)
+add_test(NAME gui           COMMAND test_gui)
 
-# Both pick a free drive letter, so they must not run at the same time
-set_tests_properties(filesystem cli_run PROPERTIES RESOURCE_LOCK drive_letters TIMEOUT 120)
+# These pick a free drive letter and share one server, so they take turns
+set_tests_properties(filesystem cli_run tui tray gui PROPERTIES RESOURCE_LOCK drive_letters TIMEOUT 120)

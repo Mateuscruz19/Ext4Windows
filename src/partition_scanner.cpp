@@ -16,6 +16,7 @@
 
 #include "partition_scanner.hpp"
 #include "debug_log.hpp"
+#include "platform.hpp"
 #include "utils.hpp"
 
 #include <shellapi.h>
@@ -95,9 +96,96 @@ bool check_ext4_superblock(const wchar_t* device_path)
     return magic == EXT4_SUPER_MAGIC;
 }
 
+std::vector<PartitionInfo> find_linux_partitions(const DRIVE_LAYOUT_INFORMATION_EX& layout,
+                                                 int disk)
+{
+    std::vector<PartitionInfo> results;
+    for (DWORD i = 0; i < layout.PartitionCount; i++) {
+        auto& p = layout.PartitionEntry[i];
+
+        // Skip empty/unused entries
+        if (p.PartitionLength.QuadPart == 0)
+            continue;
+
+        bool is_linux = false;
+
+        if (layout.PartitionStyle == PARTITION_STYLE_MBR) {
+            // MBR: Linux partition type is 0x83
+            dbg("  Partition %lu: MBR type=0x%02X size=%llu",
+                i, (int)p.Mbr.PartitionType,
+                (uint64_t)p.PartitionLength.QuadPart);
+            is_linux = (p.Mbr.PartitionType == 0x83);
+        } else if (layout.PartitionStyle == PARTITION_STYLE_GPT) {
+            // GPT: check for Linux filesystem GUID
+            dbg("  Partition %lu: GPT size=%llu",
+                i, (uint64_t)p.PartitionLength.QuadPart);
+            is_linux =
+                guid_equal(p.Gpt.PartitionType, LINUX_FS_GUID) ||
+                guid_equal(p.Gpt.PartitionType, LINUX_ROOT_X86_64_GUID);
+        }
+
+        if (!is_linux) {
+            dbg("  Partition %lu: not Linux, skipping", i);
+            continue;
+        }
+
+        dbg("  Partition %lu: Linux partition detected!", i);
+
+        // Build the device path for this partition.
+        // Windows uses 1-based partition numbers.
+        int part_num = p.PartitionNumber;
+        if (part_num <= 0)
+            part_num = static_cast<int>(i + 1);
+
+        wchar_t part_path[128];
+        swprintf(part_path, 128,
+            L"\\\\?\\GLOBALROOT\\Device\\Harddisk%d\\Partition%d",
+            disk, part_num);
+
+        PartitionInfo info;
+        info.device_path = part_path;
+        info.size_bytes = static_cast<uint64_t>(p.PartitionLength.QuadPart);
+        info.disk_number = disk;
+        info.partition_number = part_num;
+
+        wchar_t display[256];
+        std::wstring size_str = format_size(info.size_bytes);
+        swprintf(display, 256, L"Disk %d, Partition %d (%s)",
+            disk, part_num, size_str.c_str());
+        info.display_name = display;
+
+        results.push_back(info);
+    }
+    return results;
+}
+
 std::vector<PartitionInfo> scan_ext4_partitions()
 {
     std::vector<PartitionInfo> results;
+
+#ifdef EXT4W_TEST_INSTANCE
+    // Image files, separated by ';', that stand in for partitions of disk 0.
+    // Like real disks, only an Administrator can see them.
+    std::wstring images = ext4windows::test_setting(L"EXT4W_TEST_PARTITIONS");
+    if (!images.empty()) {
+        for (size_t start = 0; ext4windows::is_elevated() && start < images.size();) {
+            size_t end = images.find(L';', start);
+            if (end == std::wstring::npos)
+                end = images.size();
+            PartitionInfo info;
+            info.device_path = L"\\\\?\\" + images.substr(start, end - start);
+            info.disk_number = 0;
+            info.partition_number = static_cast<int>(results.size()) + 1;
+            info.size_bytes = 32ull * 1024 * 1024;
+            info.display_name = L"Disk 0, Partition " + std::to_wstring(info.partition_number) +
+                                L" (" + format_size(info.size_bytes) + L")";
+            if (check_ext4_superblock(info.device_path.c_str()))
+                results.push_back(info);
+            start = end + 1;
+        }
+        return results;
+    }
+#endif
 
     // Try up to 16 physical disks
     for (int disk = 0; disk < 16; disk++) {
@@ -131,66 +219,12 @@ std::vector<PartitionInfo> scan_ext4_partitions()
         dbg("  Partition style=%d, count=%lu",
             (int)layout->PartitionStyle, layout->PartitionCount);
 
-        for (DWORD i = 0; i < layout->PartitionCount; i++) {
-            auto& p = layout->PartitionEntry[i];
-
-            // Skip empty/unused entries
-            if (p.PartitionLength.QuadPart == 0)
-                continue;
-
-            bool is_linux = false;
-
-            if (layout->PartitionStyle == PARTITION_STYLE_MBR) {
-                // MBR: Linux partition type is 0x83
-                dbg("  Partition %lu: MBR type=0x%02X size=%llu",
-                    i, (int)p.Mbr.PartitionType,
-                    (uint64_t)p.PartitionLength.QuadPart);
-                is_linux = (p.Mbr.PartitionType == 0x83);
-            } else if (layout->PartitionStyle == PARTITION_STYLE_GPT) {
-                // GPT: check for Linux filesystem GUID
-                dbg("  Partition %lu: GPT size=%llu",
-                    i, (uint64_t)p.PartitionLength.QuadPart);
-                is_linux =
-                    guid_equal(p.Gpt.PartitionType, LINUX_FS_GUID) ||
-                    guid_equal(p.Gpt.PartitionType, LINUX_ROOT_X86_64_GUID);
-            }
-
-            if (!is_linux) {
-                dbg("  Partition %lu: not Linux, skipping", i);
+        for (const PartitionInfo& info : find_linux_partitions(*layout, disk)) {
+            // The type only says "Linux". Check that it really holds ext4.
+            if (!check_ext4_superblock(info.device_path.c_str())) {
+                dbg("  Partition %d: no ext4 superblock, skipping", info.partition_number);
                 continue;
             }
-
-            dbg("  Partition %lu: Linux partition detected!", i);
-
-            // Build the device path for this partition.
-            // Windows uses 1-based partition numbers.
-            int part_num = p.PartitionNumber;
-            if (part_num <= 0)
-                part_num = static_cast<int>(i + 1);
-
-            wchar_t part_path[128];
-            swprintf(part_path, 128,
-                L"\\\\?\\GLOBALROOT\\Device\\Harddisk%d\\Partition%d",
-                disk, part_num);
-
-            // Verify it's actually ext4 by checking the superblock magic
-            if (!check_ext4_superblock(part_path)) {
-                dbg("  Partition %d: no ext4 superblock, skipping", part_num);
-                continue;
-            }
-
-            PartitionInfo info;
-            info.device_path = part_path;
-            info.size_bytes = static_cast<uint64_t>(p.PartitionLength.QuadPart);
-            info.disk_number = disk;
-            info.partition_number = part_num;
-
-            wchar_t display[256];
-            std::wstring size_str = format_size(info.size_bytes);
-            swprintf(display, 256, L"Disk %d, Partition %d (%s)",
-                disk, part_num, size_str.c_str());
-            info.display_name = display;
-
             results.push_back(info);
             dbg("  Found ext4: %ls", info.display_name.c_str());
         }
@@ -199,59 +233,26 @@ std::vector<PartitionInfo> scan_ext4_partitions()
     return results;
 }
 
-static bool is_process_elevated()
-{
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-        return false;
-    TOKEN_ELEVATION elevation = {};
-    DWORD size = sizeof(elevation);
-    bool elevated = GetTokenInformation(token, TokenElevation, &elevation,
-                                        sizeof(elevation), &size) &&
-                    elevation.TokenIsElevated;
-    CloseHandle(token);
-    return elevated;
-}
-
 DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results)
 {
-    if (is_process_elevated()) {
+    if (ext4windows::is_elevated()) {
         results = scan_ext4_partitions();
         return ERROR_SUCCESS;
     }
 
-    // Windows cannot raise a running process to Administrator. Run a hidden
-    // copy of this .exe that can read the disks and leaves the list in a file.
+    // A hidden copy of this .exe can read the disks. It leaves the list in a file.
     wchar_t temp_dir[MAX_PATH] = {};
     wchar_t temp_file[MAX_PATH] = {};
     if (!GetTempPathW(MAX_PATH, temp_dir) ||
         !GetTempFileNameW(temp_dir, L"e4w", 0, temp_file))
         return GetLastError();
 
-    wchar_t exe_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-    std::wstring args = L"--scan-save \"" + std::wstring(temp_file) + L"\"";
-
-    SHELLEXECUTEINFOW sei = {};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"runas";
-    sei.lpFile = exe_path;
-    sei.lpParameters = args.c_str();
-    sei.nShow = SW_HIDE;
-    if (!ShellExecuteExW(&sei)) {
-        DWORD err = GetLastError();
-        DeleteFileW(temp_file);
-        return err;
-    }
-
-    DWORD wait = WaitForSingleObject(sei.hProcess, 60000);
     DWORD exit_code = 1;
-    GetExitCodeProcess(sei.hProcess, &exit_code);
-    CloseHandle(sei.hProcess);
-    if (wait != WAIT_OBJECT_0 || exit_code != 0) {
+    DWORD err = ext4windows::run_as_admin(L"--scan-save \"" + std::wstring(temp_file) + L"\"",
+                                          60000, &exit_code);
+    if (err != ERROR_SUCCESS || exit_code != 0) {
         DeleteFileW(temp_file);
-        return wait == WAIT_TIMEOUT ? WAIT_TIMEOUT : ERROR_READ_FAULT;
+        return err != ERROR_SUCCESS ? err : ERROR_READ_FAULT;
     }
 
     FILE* f = _wfopen(temp_file, L"r, ccs=UTF-8");

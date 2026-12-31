@@ -181,6 +181,14 @@ inline wchar_t normalize_drive_letter(wchar_t c)
     return c;
 }
 
+// --- Update Check ---
+
+// `tag` is the latest release on GitHub ("v1.3.0"), `current` is "1.2.0"
+inline bool is_newer_version(const std::string& tag, const std::string& current)
+{
+    return tag.size() > 1 && tag > "v" + current;
+}
+
 // --- Integer Overflow Guard ---
 // Returns true if blk_cnt * block_size would overflow a DWORD.
 inline bool would_overflow_dword(uint32_t blk_cnt, uint32_t block_size)

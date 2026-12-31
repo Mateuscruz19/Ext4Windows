@@ -1,4 +1,6 @@
-"""Run all tests and fail if a function in src/ was never executed by them.
+"""Run all tests and fail if a function was never executed by them.
+
+Covers the C++ in src/ and the JavaScript in assets/gui.html.
 
 Usage: python scripts/check_tests.py <Debug build folder> [--update]
 
@@ -7,10 +9,11 @@ tests/untested.txt. The check also fails when a listed function is now tested
 or gone, so the list only gets shorter. --update rewrites the list.
 
 Being executed does not prove a function is right: the test must still check
-the result. Code in assets/gui.html is JavaScript and is not measured.
+the result.
 """
 
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -39,8 +42,11 @@ def measure(build):
     coverage = visual_studio_file(r"**\\Microsoft.CodeCoverage.Console.exe")
     report = build / "coverage.xml"
     report.unlink(missing_ok=True)
+    page_report = build / "coverage_js.txt"  # written by tests/test_gui.cpp
+    page_report.unlink(missing_ok=True)
     subprocess.run([coverage, "collect", "--nologo", "--output", report, "--output-format", "cobertura",
-                    ctest, "--test-dir", build / "tests", "--output-on-failure"], check=True)
+                    ctest, "--test-dir", build / "tests", "--output-on-failure", "-j", "4"],
+                   check=True, env={**os.environ, "EXT4W_JS_COVERAGE": str(page_report)})
 
     functions = {}
     for item in ET.parse(report).iter("class"):
@@ -55,6 +61,11 @@ def measure(build):
             key = f"{path.relative_to(ROOT).as_posix()} {name}"
             run = any(line.get("hits") != "0" for line in method.iter("line"))
             functions[key] = functions.get(key, False) or run
+
+    page = (ROOT / "assets" / "gui.html").read_text(encoding="utf-8")
+    ran = set(page_report.read_text(encoding="utf-8").split()) if page_report.exists() else set()
+    for name in re.findall(r"function ([\w$]+)\(", page):
+        functions[f"assets/gui.html {name}"] = name in ran
     return functions
 
 

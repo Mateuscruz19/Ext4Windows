@@ -18,88 +18,13 @@
 // code and the drives it creates. The build uses a server of its own, so an
 // installed Ext4Windows is never touched.
 
-#include "test_image.hpp"
-#include "pipe_protocol.hpp"
+#include "test_program.hpp"
 
-struct Result {
-    int code = -1;
-    std::string out;   // stdout and stderr together
-};
-
-struct Program {
-    PROCESS_INFORMATION process = {};
-    HANDLE output = nullptr;
-};
-
-static Program start(const wchar_t* program, const std::wstring& args, DWORD flags)
-{
-    wchar_t self[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, self, MAX_PATH);
-    std::wstring exe = self;
-    exe = exe.substr(0, exe.find_last_of(L'\\') + 1) + program;
-    std::wstring cmd = L"\"" + exe + L"\" " + args;
-
-    SECURITY_ATTRIBUTES inherit = { sizeof(inherit), nullptr, TRUE };
-    Program p;
-    HANDLE write = nullptr;
-    REQUIRE(CreatePipe(&p.output, &write, &inherit, 0));
-    SetHandleInformation(p.output, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = si.hStdError = write;
-    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, flags,
-                             nullptr, nullptr, &si, &p.process);
-    CloseHandle(write);
-    REQUIRE(ok);
-    return p;
-}
-
-static Result finish(Program& p)
-{
-    // This only ends when nobody holds the other side: if the background
-    // server kept it open, the terminal would hang here too.
-    Result result;
-    char buf[4096];
-    DWORD got = 0;
-    while (ReadFile(p.output, buf, sizeof(buf), &got, nullptr) && got > 0)
-        for (DWORD i = 0; i < got; i++)
-            if (buf[i] != '\r')
-                result.out += buf[i];
-    CloseHandle(p.output);
-    WaitForSingleObject(p.process.hProcess, INFINITE);
-    DWORD code = 0;
-    GetExitCodeProcess(p.process.hProcess, &code);
-    CloseHandle(p.process.hProcess);
-    CloseHandle(p.process.hThread);
-    result.code = static_cast<int>(code);
-    return result;
-}
-
-static Result run(const wchar_t* program, const std::wstring& args)
-{
-    Program p = start(program, args, CREATE_NO_WINDOW);
-    return finish(p);
-}
-
-static Result ext4w(const std::wstring& args) { return run(L"ext4w_test.exe", args); }
-
-static bool has(const Result& r, const std::string& text)
-{
-    return r.out.find(text) != std::string::npos;
-}
-
-// Stops the test server even when a check fails half way
-struct ServerGuard {
-    ServerGuard() { ext4w(L"quit"); }
-    ~ServerGuard() { ext4w(L"quit"); }
-};
-
-static std::wstring quoted(const TestImage& image) { return L"\"" + image.path + L"\""; }
+#include <algorithm>
 
 TEST_CASE("help, version and start screen need no server", "[cli-run]")
 {
-    ServerGuard server;
+    Sandbox sandbox;
     Result version = ext4w(L"--version");
     CHECK(version.code == 0);
     CHECK(version.out == EXT4W_VERSION "\n");
@@ -116,15 +41,13 @@ TEST_CASE("help, version and start screen need no server", "[cli-run]")
     CHECK(ext4w(L"quit").out == "The background server is not running.\n");
 }
 
-// Only commands that never reach the server: this is the real program, so its
-// server could be the installed one
 TEST_CASE("the full app has the same command line", "[cli-run]")
 {
-    Result version = run(L"..\\ext4windows.exe", L"--version");
+    Result version = run(L"ext4windows_test.exe", L"--version");
     CHECK(version.code == 0);
     CHECK(version.out == EXT4W_VERSION "\n");
-    CHECK(has(run(L"..\\ext4windows.exe", L"help"), "ext4windows mount"));
-    CHECK(run(L"..\\ext4windows.exe", L"mout").code == 2);
+    CHECK(has(run(L"ext4windows_test.exe", L"help"), "ext4windows_test mount"));
+    CHECK(run(L"ext4windows_test.exe", L"mout").code == 2);
 }
 
 TEST_CASE("wrong usage exits with 2 and explains why", "[cli-run]")
@@ -138,7 +61,7 @@ TEST_CASE("wrong usage exits with 2 and explains why", "[cli-run]")
 
 TEST_CASE("mount, use, list and unmount an image", "[cli-run]")
 {
-    ServerGuard server;
+    Sandbox sandbox;
     TestImage image(L"cli a\u00e7\u00e3o.img", [] { img_write("/img/a.txt", "from linux"); });
     const wchar_t letter = free_drive_letter();
     const std::wstring drive(1, letter);
@@ -169,7 +92,7 @@ TEST_CASE("mount, use, list and unmount an image", "[cli-run]")
 
 TEST_CASE("--rw allows writing and several images get their own letters", "[cli-run]")
 {
-    ServerGuard server;
+    Sandbox sandbox;
     TestImage one(L"rw1.img"), two(L"rw2.img");
     const wchar_t letter = free_drive_letter();
     Result r = ext4w(L"mount " + quoted(one) + L" " + quoted(two) + L" --rw --json");
@@ -183,7 +106,7 @@ TEST_CASE("--rw allows writing and several images get their own letters", "[cli-
 
 TEST_CASE("--foreground mounts until it is interrupted", "[cli-run]")
 {
-    ServerGuard server;
+    Sandbox sandbox;
     TestImage image(L"front.img", [] { img_write("/img/a.txt", "x"); });
     const std::wstring drive = std::wstring(1, free_drive_letter()) + L":";
     if (!GetConsoleCP())
@@ -208,7 +131,7 @@ TEST_CASE("--foreground mounts until it is interrupted", "[cli-run]")
 
 TEST_CASE("quit unmounts everything", "[cli-run]")
 {
-    ServerGuard server;
+    Sandbox sandbox;
     TestImage image(L"quit.img");
     const std::wstring root = std::wstring(1, free_drive_letter()) + L":\\";
     REQUIRE(ext4w(L"mount " + quoted(image)).code == 0);
@@ -219,7 +142,7 @@ TEST_CASE("quit unmounts everything", "[cli-run]")
 
 TEST_CASE("mount explains files it cannot use", "[cli-run]")
 {
-    ServerGuard server;
+    Sandbox sandbox;
     Result missing = ext4w(L"mount C:\\does\\not\\exist.img");
     CHECK(missing.code == 1);
     CHECK(has(missing, "File not found"));
@@ -228,8 +151,7 @@ TEST_CASE("mount explains files it cannot use", "[cli-run]")
     broken.poke(0, zeros.data(), zeros.size());
     CHECK(ext4w(L"mount " + quoted(broken)).code == 1);
     TestImage orphan(L"orphan.img");
-    const uint32_t inode = 12;
-    orphan.poke(1024 + 0xE8, &inode, sizeof(inode));
+    make_orphan(orphan);
     CHECK(has(ext4w(L"mount " + quoted(orphan) + L" --rw"), "Boot Linux"));
 }
 
@@ -254,7 +176,7 @@ static std::string ask_server(const std::string& command)
 
 TEST_CASE("the server refuses bad requests and keeps running", "[cli-run]")
 {
-    ServerGuard server;
+    Sandbox sandbox;
     ext4w(L"mount C:\\does\\not\\exist.img");   // starts it
     CHECK(ask_server("NONSENSE") == "ERROR Unknown command: NONSENSE");
     CHECK(ask_server("MOUNT").rfind("ERROR Usage", 0) == 0);
@@ -267,4 +189,192 @@ TEST_CASE("the server refuses bad requests and keeps running", "[cli-run]")
     CHECK(ask_server("UNMOUNT Q") == "ERROR Drive Q: is not mounted");
     CHECK(ask_server("MOUNT Z RO C:\\" + std::string(6000, 'x')).rfind("ERROR File not found", 0) == 0);
     CHECK(ask_server("STATUS") == "OK No active mounts");
+}
+
+// ============================================================
+//  Partitions. Image files stand in for them, and the copy of the program
+//  that would be Administrator runs without a prompt (see platform.hpp).
+// ============================================================
+
+TEST_CASE("scan lists ext4 partitions", "[cli-run][partition]")
+{
+    Sandbox sandbox;
+    TestImage one(L"p1.img"), two(L"p2.img"), broken(L"p3.img");
+    std::vector<char> zeros(4096);
+    broken.poke(0, zeros.data(), zeros.size());
+    Setting partitions(L"EXT4W_TEST_PARTITIONS", one.path + L";" + broken.path + L";" + two.path);
+
+    Result r = ext4w(L"scan");
+    CHECK(r.code == 0);
+    CHECK(r.out == "SOURCE      SIZE\ndisk0:1     0.0 GB\ndisk0:2     0.0 GB\n");
+    CHECK(ext4w(L"scan --json").out ==
+          "[{\"source\":\"disk0:1\",\"disk\":0,\"partition\":1,\"size\":33554432},"
+          "{\"source\":\"disk0:2\",\"disk\":0,\"partition\":2,\"size\":33554432}]\n");
+
+    Setting admin(L"EXT4W_TEST_ADMIN", L"1");   // already Administrator: no second program
+    CHECK(has(ext4w(L"scan"), "disk0:2"));
+}
+
+TEST_CASE("scan explains when it finds nothing or is refused", "[cli-run][partition]")
+{
+    Sandbox sandbox;
+    TestImage broken(L"p4.img");
+    std::vector<char> zeros(4096);
+    broken.poke(0, zeros.data(), zeros.size());
+    {
+        Setting partitions(L"EXT4W_TEST_PARTITIONS", broken.path);
+        CHECK(ext4w(L"scan").out == "No ext4 partitions found.\n");
+        CHECK(ext4w(L"scan --json").out == "[]\n");
+    }
+    // Reads the real disks. Whatever they hold, it must end well.
+    CHECK(ext4w(L"scan").code == 0);
+
+    Setting deny(L"EXT4W_TEST_DENY_ADMIN", L"1");
+    Result r = ext4w(L"scan");
+    CHECK(r.code == 4);
+    CHECK(has(r, "Administrator access is needed"));
+}
+
+TEST_CASE("a partition can be mounted, written and unmounted", "[cli-run][partition]")
+{
+    Sandbox sandbox;
+    TestImage image(L"p5.img", [] { img_write("/img/a.txt", "from linux"); });
+    const std::wstring device = L"\\\\?\\" + image.path;
+    const std::wstring drive = std::wstring(1, free_drive_letter()) + L":";
+
+    REQUIRE(ext4w(L"mount \"" + device + L"\" " + drive).code == 0);
+    CHECK(read_file(drive + L"\\a.txt") == "from linux");
+    CHECK_FALSE(write_file(drive + L"\\b.txt", "x"));
+    Result twice = ext4w(L"mount \"" + device + L"\"");
+    CHECK(twice.code == 1);
+    CHECK(has(twice, "Already mounted on"));
+    REQUIRE(ext4w(L"unmount " + drive).code == 0);
+
+    REQUIRE(ext4w(L"mount \"" + device + L"\" --rw " + drive).code == 0);
+    CHECK(write_file(drive + L"\\b.txt", "from windows"));
+    REQUIRE(ext4w(L"unmount " + drive).code == 0);
+    stop_server();
+
+    Setting admin(L"EXT4W_TEST_ADMIN", L"1");
+    REQUIRE(ext4w(L"mount \"" + device + L"\" " + drive).code == 0);
+    CHECK(read_file(drive + L"\\b.txt") == "from windows");
+}
+
+TEST_CASE("mounting a partition explains what went wrong", "[cli-run][partition]")
+{
+    Sandbox sandbox;
+    CHECK(has(ext4w(L"mount disk99:1"), "Failed to open partition"));
+    TestImage orphan(L"p6.img");
+    make_orphan(orphan);
+    CHECK(has(ext4w(L"mount \"\\\\?\\" + orphan.path + L"\" --rw"), "Boot Linux"));
+    TestImage broken(L"p7.img");
+    std::vector<char> zeros(4096);
+    broken.poke(0, zeros.data(), zeros.size());
+    CHECK(has(ext4w(L"mount \"\\\\?\\" + broken.path + L"\""), "Mount failed on"));
+    Setting deny(L"EXT4W_TEST_DENY_ADMIN", L"1");
+    stop_server();
+    CHECK(has(ext4w(L"mount \"\\\\?\\" + orphan.path + L"\""), "Failed to open partition"));
+}
+
+TEST_CASE("the helper that opens disks fails cleanly", "[cli-run][partition]")
+{
+    Sandbox sandbox;
+    const std::wstring file = (sandbox.folder / L"handle.txt").wstring();
+    const std::wstring pid = std::to_wstring(GetCurrentProcessId());
+    CHECK(ext4w(L"--open-device C:\\missing.img " + pid + L" \"" + file + L"\"").code == 1);
+    TestImage image(L"p8.img");
+    CHECK(ext4w(L"--open-device " + quoted(image) + L" 0 \"" + file + L"\"").code == 1);
+    CHECK(ext4w(L"--scan-save C:\\missing\\x.txt").code == 1);
+
+    // The value it writes is a handle of this process
+    REQUIRE(ext4w(L"--open-device " + quoted(image) + L" " + pid + L" \"" + file + L"\"").code == 0);
+    HANDLE h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::stoull(text_of(file))));
+    LARGE_INTEGER size = {};
+    CHECK(GetFileSizeEx(h, &size));
+    CHECK(size.QuadPart == 32 * 1024 * 1024);
+    CloseHandle(h);
+}
+
+// Closes what this process has open at that path and returns how many there were
+static int close_handles_to(const std::wstring& path)
+{
+    int closed = 0;
+    for (uintptr_t value = 4; value < 0x4000; value += 4) {
+        HANDLE h = reinterpret_cast<HANDLE>(value);
+        wchar_t name[MAX_PATH] = {};
+        if (GetFileType(h) == FILE_TYPE_DISK && GetFinalPathNameByHandleW(h, name, MAX_PATH, 0) &&
+            path.substr(path.rfind(L'\\')) == std::wstring(name).substr(std::wstring(name).rfind(L'\\'))) {
+            CloseHandle(h);
+            closed++;
+        }
+    }
+    return closed;
+}
+
+// It opens the disk inside this process before it knows it can report back
+TEST_CASE("BUG: a helper that cannot report back leaves the disk closed", "[cli-run][partition][!shouldfail]")
+{
+    Sandbox sandbox;
+    TestImage image(L"p10.img");
+    REQUIRE(close_handles_to(image.path) == 0);
+    REQUIRE(ext4w(L"--open-device " + quoted(image) + L" " + std::to_wstring(GetCurrentProcessId()) +
+                  L" C:\\missing\\x.txt").code == 1);
+    CHECK(close_handles_to(image.path) == 0);
+}
+
+static Result foreground(const std::wstring& args, const std::wstring& drive, bool ask = true)
+{
+    if (!GetConsoleCP())
+        AllocConsole();
+    Program p = start(L"ext4w_test.exe", L"mount " + args + L" " + (ask ? drive : L"") + L" --foreground",
+                      CREATE_NEW_PROCESS_GROUP);
+    wait_until([&] {
+        return exists(drive + L"\\") || WaitForSingleObject(p.process.hProcess, 0) == WAIT_OBJECT_0;
+    });
+    if (exists(drive + L"\\") && !GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, p.process.dwProcessId))
+        TerminateProcess(p.process.hProcess, 99);
+    return finish(p);
+}
+
+TEST_CASE("--foreground works with partitions and explains failures", "[cli-run][partition]")
+{
+    Sandbox sandbox;
+    TestImage image(L"p9.img");
+    const std::wstring device = L"\"\\\\?\\" + image.path + L"\"";
+    const std::wstring drive = std::wstring(1, free_drive_letter()) + L":";
+    for (const wchar_t* admin : { L"0", L"1" }) {
+        Setting setting(L"EXT4W_TEST_ADMIN", admin);
+        Result r = foreground(device + L" --rw", drive);
+        CHECK(r.code == 0);
+        CHECK(has(r, "Mode: read-write"));
+        CHECK(has(r, "Unmounting... OK!"));
+    }
+    // Without a letter it takes the first free one, which is the same
+    CHECK(has(foreground(device, drive, false), "Mode: read-only (safe)"));
+    CHECK(has(foreground(L"C:\\missing.img", drive), "file not found"));
+    CHECK(has(foreground(L"disk99:1", drive), "could not open the partition"));
+    make_orphan(image);
+    Result orphan = foreground(device + L" --rw", drive);
+    CHECK(orphan.code == 1);
+    CHECK(has(orphan, "Boot Linux"));
+}
+
+// lwext4 is built with room for 2 (CONFIG_EXT4_BLOCKDEVS_COUNT). With that
+// fixed, status will still be cut: the server answers with at most 4096 bytes.
+TEST_CASE("BUG: many images can be mounted at the same time", "[cli-run][!shouldfail]")
+{
+    Sandbox sandbox;
+    TestImage image(L"many.img");
+    int mounted = 0;
+    for (; mounted < 20; mounted++) {
+        const std::wstring name = std::to_wstring(mounted) + std::wstring(150, L'x') + L".img";
+        const std::wstring link = L"\\\\?\\" + (sandbox.folder / name).wstring();
+        REQUIRE(CreateHardLinkW(link.c_str(), image.path.c_str(), nullptr));
+        const Result r = ext4w(L"mount \"" + link.substr(4) + L"\"");
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+    }
+    REQUIRE(mounted == 20);
+    const Result r = ext4w(L"status");
+    CHECK(std::count(r.out.begin(), r.out.end(), '\n') >= mounted);
 }

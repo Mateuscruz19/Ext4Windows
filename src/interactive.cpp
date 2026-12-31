@@ -20,6 +20,7 @@
 #include "blockdev_partition.hpp"
 #include "ext4_filesystem.hpp"
 #include "debug_log.hpp"
+#include "platform.hpp"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -170,7 +171,7 @@ static void save_config()
 
 static const wchar_t* AUTOSTART_RUN_KEY =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t* AUTOSTART_RUN_VALUE = L"Ext4Windows";
+static const wchar_t* AUTOSTART_RUN_VALUE = ext4windows::APP_NAME;
 
 static bool is_autostart_enabled()
 {
@@ -191,10 +192,8 @@ static void toggle_autostart()
             RegCloseKey(key);
         }
     } else {
-        wchar_t exe_path[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
         std::wstring cmd = L"\"";
-        cmd += exe_path;
+        cmd += ext4windows::exe_path();
         cmd += L"\" --server";
         HKEY key;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, 0,
@@ -247,11 +246,9 @@ static bool is_server_running()
 
 static bool start_server()
 {
-    wchar_t exe_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
 
     std::wstring cmd = L"\"";
-    cmd += exe_path;
+    cmd += ext4windows::exe_path();
     cmd += L"\" --server";
     if (g_debug) cmd += L" --debug";
 
@@ -697,20 +694,6 @@ static void do_mount_image()
 // Partition scan (requires admin)
 // ═══════════════════════════════════════════════════════════
 
-static bool is_elevated()
-{
-    BOOL elevated = FALSE;
-    HANDLE token = nullptr;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        TOKEN_ELEVATION elev = {};
-        DWORD size = sizeof(elev);
-        if (GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &size))
-            elevated = elev.TokenIsElevated;
-        CloseHandle(token);
-    }
-    return elevated != FALSE;
-}
-
 static std::vector<PartitionInfo> scan_with_elevation()
 {
     std::vector<PartitionInfo> results;
@@ -719,8 +702,6 @@ static std::vector<PartitionInfo> scan_with_elevation()
     std::wstring temp_file = std::wstring(temp_dir) + L"ext4windows_scan.txt";
     DeleteFileW(temp_file.c_str());
 
-    wchar_t exe_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
     std::wstring args = L"--scan-save \"" + temp_file + L"\"";
 
     set_color(CLR_GRAY);
@@ -735,15 +716,8 @@ static std::vector<PartitionInfo> scan_with_elevation()
         "\xd0\x97\xd0\xb0\xd0\xbf\xd1\x80\xd0\xbe\xd1\x81 \xd0\xbf\xd1\x80\xd0\xb0\xd0\xb2 \xd0\x90\xd0\xb4\xd0\xbc\xd0\xb8\xd0\xbd\xd0\xb8\xd1\x81\xd1\x82\xd1\x80\xd0\xb0\xd1\x82\xd0\xbe\xd1\x80\xd0\xb0..."));
     reset_color();
 
-    SHELLEXECUTEINFOW sei = {};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"runas";
-    sei.lpFile = exe_path;
-    sei.lpParameters = args.c_str();
-    sei.nShow = SW_HIDE;
-
-    if (!ShellExecuteExW(&sei)) {
+    DWORD error = ext4windows::run_as_admin(args, 30000);
+    if (error != ERROR_SUCCESS && error != ERROR_TIMEOUT) {
         set_color(CLR_RED);
         printf("  %s\n", tr(
             "Administrator access denied.",
@@ -757,9 +731,6 @@ static std::vector<PartitionInfo> scan_with_elevation()
         reset_color();
         return results;
     }
-
-    WaitForSingleObject(sei.hProcess, 30000);
-    CloseHandle(sei.hProcess);
 
     FILE* f = _wfopen(temp_file.c_str(), L"r, ccs=UTF-8");
     if (!f) return results;
@@ -789,61 +760,6 @@ static std::vector<PartitionInfo> scan_with_elevation()
     return results;
 }
 
-static HANDLE open_device_elevated(const wchar_t* device_path, bool read_only)
-{
-    wchar_t temp_dir[MAX_PATH] = {};
-    GetTempPathW(MAX_PATH, temp_dir);
-    std::wstring temp_file = std::wstring(temp_dir) + L"ext4windows_handle.txt";
-    DeleteFileW(temp_file.c_str());
-
-    wchar_t exe_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-    wchar_t pid_str[32];
-    swprintf(pid_str, 32, L"%lu", GetCurrentProcessId());
-
-    std::wstring args = L"--open-device \"";
-    args += device_path;
-    args += L"\" ";
-    args += pid_str;
-    args += L" \"";
-    args += temp_file;
-    args += L"\"";
-    if (!read_only) args += L" --rw";
-
-    set_color(CLR_GRAY);
-    printf("  %s\n", tr(
-        "Requesting Administrator access...",
-        "Solicitando acesso de Administrador...",
-        "Solicitando acceso de Administrador...",
-        "Administratorzugriff wird angefordert...",
-        "Demande d'acces Administrateur...",
-        "\xe8\xaf\xb7\xe6\xb1\x82\xe7\xae\xa1\xe7\x90\x86\xe5\x91\x98\xe6\x9d\x83\xe9\x99\x90...",
-        "\xe7\xae\xa1\xe7\x90\x86\xe8\x80\x85\xe6\xa8\xa9\xe9\x99\x90\xe3\x82\x92\xe8\xa6\x81\xe6\xb1\x82\xe4\xb8\xad...",
-        "\xd0\x97\xd0\xb0\xd0\xbf\xd1\x80\xd0\xbe\xd1\x81 \xd0\xbf\xd1\x80\xd0\xb0\xd0\xb2 \xd0\x90\xd0\xb4\xd0\xbc\xd0\xb8\xd0\xbd\xd0\xb8\xd1\x81\xd1\x82\xd1\x80\xd0\xb0\xd1\x82\xd0\xbe\xd1\x80\xd0\xb0..."));
-    reset_color();
-
-    SHELLEXECUTEINFOW sei = {};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"runas";
-    sei.lpFile = exe_path;
-    sei.lpParameters = args.c_str();
-    sei.nShow = SW_HIDE;
-
-    if (!ShellExecuteExW(&sei)) return INVALID_HANDLE_VALUE;
-    WaitForSingleObject(sei.hProcess, 15000);
-    CloseHandle(sei.hProcess);
-
-    FILE* f = _wfopen(temp_file.c_str(), L"r");
-    if (!f) return INVALID_HANDLE_VALUE;
-    unsigned long long handle_val = 0;
-    if (fscanf(f, "%llu", &handle_val) != 1) handle_val = 0;
-    fclose(f);
-    DeleteFileW(temp_file.c_str());
-    if (handle_val == 0) return INVALID_HANDLE_VALUE;
-    return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle_val));
-}
-
 static void do_scan_partitions()
 {
     printf("\n");
@@ -871,7 +787,7 @@ static void do_scan_partitions()
     reset_color();
 
     std::vector<PartitionInfo> partitions;
-    if (is_elevated())
+    if (ext4windows::is_elevated())
         partitions = scan_ext4_partitions();
     else
         partitions = scan_with_elevation();

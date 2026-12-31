@@ -40,6 +40,7 @@
 #include "../pipe_protocol.hpp"    // PIPE_NAME, pipe_send, pipe_recv
 #include "../debug_log.hpp"        // g_debug, dbg()
 #include "../partition_scanner.hpp" // scan_ext4_partitions
+#include "../platform.hpp"         // Administrator, opening programs
 
 // Windows headers
 #include <windows.h>
@@ -72,6 +73,7 @@
 //
 // Microsoft::WRL provides Callback<> for COM event handlers.
 using namespace Microsoft::WRL;
+using namespace ext4windows;
 
 // ─── Global state ───────────────────────────────────────────────────
 // These are module-level variables (like Python module globals).
@@ -118,10 +120,7 @@ static std::wstring get_config_path()
     //
     // Docs: https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/
     //   nf-shlobj_core-shgetknownfolderpath
-    wchar_t* appdata = nullptr;
-    SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata);
-    std::wstring path = std::wstring(appdata) + L"\\Ext4Windows";
-    CoTaskMemFree(appdata);
+    std::wstring path = app_data_folder() + L"\\Ext4Windows";
 
     // Create directory if it doesn't exist
     CreateDirectoryW(path.c_str(), nullptr);
@@ -185,7 +184,7 @@ static bool is_autostart_enabled()
         return false;
 
     DWORD type = 0, size = 0;
-    bool exists = (RegQueryValueExW(key, L"Ext4Windows", nullptr,
+    bool exists = (RegQueryValueExW(key, APP_NAME, nullptr,
                    &type, nullptr, &size) == ERROR_SUCCESS);
     RegCloseKey(key);
     return exists;
@@ -200,14 +199,12 @@ static void set_autostart(bool enable)
         return;
 
     if (enable) {
-        wchar_t exe[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring val = L"\"" + std::wstring(exe) + L"\" --server";
-        RegSetValueExW(key, L"Ext4Windows", 0, REG_SZ,
+        std::wstring val = L"\"" + exe_path() + L"\" --server";
+        RegSetValueExW(key, APP_NAME, 0, REG_SZ,
                        (const BYTE*)val.c_str(),
                        (DWORD)((val.size() + 1) * sizeof(wchar_t)));
     } else {
-        RegDeleteValueW(key, L"Ext4Windows");
+        RegDeleteValueW(key, APP_NAME);
     }
     RegCloseKey(key);
 }
@@ -225,11 +222,9 @@ static bool is_server_running()
 
 static bool start_server()
 {
-    wchar_t exe_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-
+    const std::wstring exe = exe_path();
     std::wstring cmd = L"\"";
-    cmd += exe_path;
+    cmd += exe;
     cmd += L"\" --server";
     if (g_debug) cmd += L" --debug";
 
@@ -237,7 +232,7 @@ static bool start_server()
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
 
-    BOOL ok = CreateProcessW(exe_path, const_cast<LPWSTR>(cmd.c_str()),
+    BOOL ok = CreateProcessW(exe.c_str(), const_cast<LPWSTR>(cmd.c_str()),
                              nullptr, nullptr, FALSE,
                              DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
                              nullptr, nullptr, &si, &pi);
@@ -569,45 +564,20 @@ static void OnWebMessageReceived(const std::wstring& message)
         // subprocess that writes results to a temp file.
 
         // Check if we're already elevated
-        BOOL elevated = FALSE;
-        HANDLE token = nullptr;
-        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-            TOKEN_ELEVATION elev = {};
-            DWORD size = sizeof(elev);
-            if (GetTokenInformation(token, TokenElevation, &elev,
-                                     sizeof(elev), &size))
-                elevated = elev.TokenIsElevated;
-            CloseHandle(token);
-        }
-
-        // Create temp file for results
         wchar_t temp_dir[MAX_PATH] = {};
         GetTempPathW(MAX_PATH, temp_dir);
         std::wstring temp_file = std::wstring(temp_dir) + L"ext4w_scan.tmp";
 
         // Get our exe path
-        wchar_t exe_path[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
-
-        if (!elevated) {
+        if (!is_elevated()) {
             // Launch elevated subprocess with --scan-save
             std::wstring args = L"--scan-save \"" + temp_file + L"\"";
 
-            SHELLEXECUTEINFOW sei = {};
-            sei.cbSize = sizeof(sei);
-            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-            sei.lpVerb = L"runas";
-            sei.lpFile = exe_path;
-            sei.lpParameters = args.c_str();
-            sei.nShow = SW_HIDE;
-
-            if (!ShellExecuteExW(&sei)) {
+            DWORD error = run_as_admin(args, 30000);
+            if (error != ERROR_SUCCESS && error != ERROR_TIMEOUT) {
                 post_to_js(L"{\"type\":\"scan_results\",\"partitions\":[]}");
                 return;
             }
-
-            WaitForSingleObject(sei.hProcess, 30000);
-            CloseHandle(sei.hProcess);
         } else {
             // Already elevated — scan directly
             auto partitions = scan_ext4_partitions();
@@ -714,8 +684,7 @@ static void OnWebMessageReceived(const std::wstring& message)
         wchar_t temp[MAX_PATH] = {};
         GetTempPathW(MAX_PATH, temp);
         std::wstring log_path = std::wstring(temp) + L"ext4windows_server.log";
-        ShellExecuteW(nullptr, L"open", log_path.c_str(),
-                       nullptr, nullptr, SW_SHOWNORMAL);
+        open_with_windows(log_path);
         return;
     }
 
@@ -724,8 +693,7 @@ static void OnWebMessageReceived(const std::wstring& message)
         std::wstring drive = json_get_string(message, L"drive");
         if (!drive.empty()) {
             std::wstring path = drive + L":\\";
-            ShellExecuteW(nullptr, L"open", path.c_str(),
-                           nullptr, nullptr, SW_SHOWNORMAL);
+            open_with_windows(path);
         }
         return;
     }
@@ -733,8 +701,7 @@ static void OnWebMessageReceived(const std::wstring& message)
     // ── Open URL ──
     if (cmd == L"GUI_OPEN_URL") {
         std::wstring url = json_get_string(message, L"url");
-        ShellExecuteW(nullptr, L"open", url.c_str(),
-                       nullptr, nullptr, SW_SHOWNORMAL);
+        open_with_windows(url);
         return;
     }
 }

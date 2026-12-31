@@ -20,6 +20,7 @@
 #include "blockdev_file.hpp"
 #include "blockdev_partition.hpp"
 #include "debug_log.hpp"
+#include "platform.hpp"
 #include "utils.hpp"
 
 #include <cstdio>
@@ -29,93 +30,6 @@
 #include <sddl.h>
 #include <shlobj.h>
 #include <thread>
-
-// Raw disk handles require Administrator access. The server normally runs as
-// the desktop user, so open the partition in a short elevated helper and have
-// that helper duplicate the handle back into this server process. The main
-// executable already implements the internal --open-device helper command.
-static bool process_is_elevated()
-{
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
-        return false;
-
-    TOKEN_ELEVATION elevation = {};
-    DWORD size = sizeof(elevation);
-    bool elevated = GetTokenInformation(token, TokenElevation, &elevation,
-                                         sizeof(elevation), &size) &&
-                    elevation.TokenIsElevated;
-    CloseHandle(token);
-    return elevated;
-}
-
-static HANDLE open_partition_elevated(const std::wstring& device_path,
-                                      bool read_only)
-{
-    wchar_t temp_dir[MAX_PATH] = {};
-    if (!GetTempPathW(MAX_PATH, temp_dir))
-        return INVALID_HANDLE_VALUE;
-
-    wchar_t temp_name[96] = {};
-    swprintf(temp_name, 96, L"ext4windows_handle_%lu_%llu.txt",
-             GetCurrentProcessId(),
-             static_cast<unsigned long long>(GetTickCount64()));
-    std::wstring temp_file = std::wstring(temp_dir) + temp_name;
-    DeleteFileW(temp_file.c_str());
-
-    wchar_t exe_path[MAX_PATH] = {};
-    if (!GetModuleFileNameW(nullptr, exe_path, MAX_PATH))
-        return INVALID_HANDLE_VALUE;
-
-    wchar_t pid[32] = {};
-    swprintf(pid, 32, L"%lu", GetCurrentProcessId());
-
-    std::wstring args = L"--open-device \"";
-    args += device_path;
-    args += L"\" ";
-    args += pid;
-    args += L" \"";
-    args += temp_file;
-    args += L"\"";
-    if (!read_only)
-        args += L" --rw";
-
-    dbg("MountPartition: requesting elevated raw handle");
-
-    SHELLEXECUTEINFOW sei = {};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"runas";
-    sei.lpFile = exe_path;
-    sei.lpParameters = args.c_str();
-    sei.nShow = SW_HIDE;
-
-    if (!ShellExecuteExW(&sei)) {
-        dbg("MountPartition: elevation failed err=%lu", GetLastError());
-        return INVALID_HANDLE_VALUE;
-    }
-
-    DWORD wait = WaitForSingleObject(sei.hProcess, 60000);
-    CloseHandle(sei.hProcess);
-    if (wait != WAIT_OBJECT_0) {
-        dbg("MountPartition: elevated helper timed out");
-        return INVALID_HANDLE_VALUE;
-    }
-
-    FILE* file = _wfopen(temp_file.c_str(), L"r");
-    if (!file)
-        return INVALID_HANDLE_VALUE;
-
-    unsigned long long value = 0;
-    if (fscanf(file, "%llu", &value) != 1)
-        value = 0;
-    fclose(file);
-    DeleteFileW(temp_file.c_str());
-
-    return value
-        ? reinterpret_cast<HANDLE>(static_cast<uintptr_t>(value))
-        : INVALID_HANDLE_VALUE;
-}
 
 // ── Drive Icon Helpers ──────────────────────────────────
 // Set a custom icon for a drive letter in the Windows Registry.
@@ -214,8 +128,7 @@ static void set_drive_icon(wchar_t drive_letter)
         args += icon_path;
         args += L"\" /f";
 
-        ShellExecuteW(nullptr, L"runas", L"reg.exe",
-            args.c_str(), nullptr, SW_HIDE);
+        ext4windows::start_as_admin(L"reg.exe", args);
         dbg("DriveIcon: set for %c: (elevated reg.exe)", static_cast<char>(drive_letter));
     }
 
@@ -245,8 +158,7 @@ static void remove_drive_icon(wchar_t drive_letter)
         args += key_path;
         args += L"\" /f";
 
-        ShellExecuteW(nullptr, L"runas", L"reg.exe",
-            args.c_str(), nullptr, SW_HIDE);
+        ext4windows::start_as_admin(L"reg.exe", args);
     }
     dbg("DriveIcon: removed for %c:", static_cast<char>(drive_letter));
 
@@ -383,10 +295,10 @@ std::string MountManager::MountPartition(const std::wstring& device_path,
     // an Administrator-opened handle through the helper above, then retains
     // that duplicated handle for the lifetime of the mount.
     struct ext4_blockdev* bdev = nullptr;
-    if (process_is_elevated()) {
+    if (ext4windows::is_elevated()) {
         bdev = create_partition_blockdev(device_path.c_str(), !read_write);
     } else {
-        HANDLE handle = open_partition_elevated(device_path, !read_write);
+        HANDLE handle = ext4windows::open_device_as_admin(device_path, !read_write);
         if (handle != INVALID_HANDLE_VALUE)
             bdev = create_partition_blockdev_from_handle(handle, !read_write);
     }
@@ -902,6 +814,7 @@ int run_server()
     //       show_notification("Update available!")
     //
     // Docs: https://docs.github.com/en/rest/releases/releases
+#ifndef EXT4W_TEST_INSTANCE   // tests do not call GitHub
     std::thread update_thread([&tray]() {
         Sleep(5000);  // Wait 5s before checking (let server start)
 
@@ -968,11 +881,7 @@ int run_server()
 
         dbg("UpdateCheck: latest=%s current=v%s", tag, EXT4W_VERSION);
 
-        // Compare: tag is like "v1.0.5", our version is "1.0.5"
-        std::string latest = tag;
-        std::string current = std::string("v") + EXT4W_VERSION;
-
-        if (latest > current && latest.size() > 1) {
+        if (ext4windows::is_newer_version(tag, EXT4W_VERSION)) {
             dbg("UpdateCheck: new version available!");
             wchar_t msg[128];
             swprintf_s(msg, L"Version %hs is available. You have v%hs.",
@@ -983,6 +892,7 @@ int run_server()
         }
     });
     update_thread.detach();
+#endif
 
     // Message loop — required for the tray icon to receive events.
     // This blocks until PostQuitMessage(0) is called (by QUIT command
