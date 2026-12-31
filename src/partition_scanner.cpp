@@ -16,6 +16,7 @@
 
 #include "partition_scanner.hpp"
 #include "debug_log.hpp"
+#include "utils.hpp"
 
 #include <shellapi.h>
 #include <cstdio>
@@ -46,30 +47,12 @@ static const GUID LINUX_ROOT_X86_64_GUID = {
 // ext4 superblock magic number at offset 0x38 within the superblock
 static const uint16_t EXT4_SUPER_MAGIC = 0xEF53;
 
-// Format a byte count as a human-readable size string (e.g. "50.00 GB")
-static std::wstring format_size(uint64_t bytes)
-{
-    wchar_t buf[64];
-    if (bytes >= 1099511627776ULL)
-        swprintf(buf, 64, L"%.2f TB", (double)bytes / 1099511627776.0);
-    else if (bytes >= 1073741824ULL)
-        swprintf(buf, 64, L"%.2f GB", (double)bytes / 1073741824.0);
-    else if (bytes >= 1048576ULL)
-        swprintf(buf, 64, L"%.2f MB", (double)bytes / 1048576.0);
-    else
-        swprintf(buf, 64, L"%llu bytes", bytes);
-    return buf;
-}
-
-// Check if two GUIDs are equal
-static bool guid_equal(const GUID& a, const GUID& b)
-{
-    return memcmp(&a, &b, sizeof(GUID)) == 0;
-}
+using ext4windows::format_size;
+using ext4windows::guid_equal;
 
 // Try to read the ext4 superblock from a partition and check the magic number.
 // The superblock is at byte offset 1024 from the start of the partition.
-static bool check_ext4_superblock(const wchar_t* device_path)
+bool check_ext4_superblock(const wchar_t* device_path)
 {
     HANDLE h = CreateFileW(device_path, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);

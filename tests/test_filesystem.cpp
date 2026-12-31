@@ -1,0 +1,465 @@
+// Ext4Windows — Mount ext4 partitions as Windows drive letters
+// Copyright (C) 2026 Mateus Cruz
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses/>.
+
+// Mounts real ext4 images as Windows drives and uses them through the same
+// calls Explorer and other programs make.
+
+#include "test_image.hpp"
+#include "ext4_filesystem.hpp"
+
+#include <algorithm>
+#include <memory>
+#include <set>
+
+// Mounts an image for the length of a test
+class Drive {
+public:
+    std::wstring root;   // "Z:\"
+    NTSTATUS status;
+
+    Drive(const TestImage& image, bool read_only, wchar_t letter = 0)
+    {
+        if (!letter)
+            letter = free_drive_letter();
+        root = std::wstring(1, letter) + L":\\";
+        dev_ = image.open();
+        wchar_t point[] = { letter, L':', 0 };
+        status = fs_.Mount(dev_, point, read_only, static_cast<char>(letter));
+    }
+    ~Drive()
+    {
+        fs_.Unmount();
+        destroy_file_blockdev(dev_);
+    }
+    std::wstring operator/(const std::wstring& name) const { return root + name; }
+
+private:
+    Ext4FileSystem fs_;
+    ext4_blockdev* dev_ = nullptr;
+};
+
+static std::vector<std::wstring> list(const std::wstring& dir)
+{
+    std::vector<std::wstring> names;
+    WIN32_FIND_DATAW found;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &found);
+    if (h == INVALID_HANDLE_VALUE)
+        return names;
+    do {
+        std::wstring name = found.cFileName;
+        if (name != L"." && name != L"..")
+            names.push_back(name);
+    } while (FindNextFileW(h, &found));
+    FindClose(h);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+TEST_CASE("files written from Windows are still there after remounting", "[fs]")
+{
+    TestImage image(L"persist.img");
+    std::string big(300000, '\0');
+    for (size_t i = 0; i < big.size(); i++)
+        big[i] = static_cast<char>(i * 31 + i / 256);
+    {
+        Drive d(image, false);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        CHECK(write_file(d / L"small.txt", "hello"));
+        CHECK(write_file(d / L"big.bin", big));
+        CHECK(write_file(d / L"empty", ""));
+        CHECK(read_file(d / L"small.txt") == "hello");
+    }
+    Drive d(image, true);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(read_file(d / L"small.txt") == "hello");
+    CHECK(read_file(d / L"big.bin") == big);
+    CHECK(read_file(d / L"empty").empty());
+    CHECK(read_file(d / L"missing") == "<cannot open>");
+}
+
+TEST_CASE("an image without a journal can be written", "[fs]")
+{
+    TestImage image(L"nojournal.img", nullptr, false);
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(write_file(d / L"a.txt", "abc"));
+    CHECK(read_file(d / L"a.txt") == "abc");
+}
+
+TEST_CASE("overwrite, append and resize", "[fs]")
+{
+    TestImage image(L"size.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    const std::wstring path = d / L"a.txt";
+
+    REQUIRE(write_file(path, "first version"));
+    REQUIRE(write_file(path, "second"));
+    CHECK(read_file(path) == "second");
+    REQUIRE(write_file(path, "+more", OPEN_ALWAYS));
+    CHECK(read_file(path) == "second+more");
+
+    auto resize = [&](LONG size) {
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        REQUIRE(h != INVALID_HANDLE_VALUE);
+        SetFilePointer(h, size, nullptr, FILE_BEGIN);
+        BOOL ok = SetEndOfFile(h);
+        CloseHandle(h);
+        return ok != FALSE;
+    };
+    CHECK(resize(3));
+    CHECK(read_file(path) == "sec");
+    CHECK(resize(6));
+    CHECK(read_file(path).size() == 6);
+}
+
+TEST_CASE("writing in the middle keeps the rest", "[fs]")
+{
+    TestImage image(L"middle.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(write_file(d / L"a.txt", "0123456789"));
+    HANDLE h = CreateFileW((d / L"a.txt").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(h != INVALID_HANDLE_VALUE);
+    SetFilePointer(h, 4, nullptr, FILE_BEGIN);
+    DWORD done = 0;
+    CHECK(WriteFile(h, "XY", 2, &done, nullptr));
+    CHECK(FlushFileBuffers(h));
+    CloseHandle(h);
+    CHECK(read_file(d / L"a.txt") == "0123XY6789");
+}
+
+TEST_CASE("memory-mapped files can be read and written", "[fs]")
+{
+    TestImage image(L"mapped.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(write_file(d / L"a.bin", std::string(5000, 'a')));
+    HANDLE h = CreateFileW((d / L"a.bin").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    REQUIRE(h != INVALID_HANDLE_VALUE);
+    HANDLE map = CreateFileMappingW(h, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+    REQUIRE(map != nullptr);
+    char* view = static_cast<char*>(MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 0));
+    REQUIRE(view != nullptr);
+    CHECK(view[4999] == 'a');
+    view[4999] = 'z';
+    CHECK(FlushViewOfFile(view, 0));
+    UnmapViewOfFile(view);
+    CloseHandle(map);
+    CloseHandle(h);
+    CHECK(read_file(d / L"a.bin") == std::string(4999, 'a') + "z");
+}
+
+TEST_CASE("folders: create, nest, refuse to delete when full, delete", "[fs]")
+{
+    TestImage image(L"folders.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(CreateDirectoryW((d / L"a").c_str(), nullptr));
+    REQUIRE(CreateDirectoryW((d / L"a\\b").c_str(), nullptr));
+    REQUIRE(write_file(d / L"a\\b\\c.txt", "deep"));
+    CHECK(read_file(d / L"a\\b\\c.txt") == "deep");
+    CHECK(list(d / L"a") == std::vector<std::wstring>{ L"b" });
+
+    CHECK_FALSE(RemoveDirectoryW((d / L"a\\b").c_str()));
+    CHECK(GetLastError() == ERROR_DIR_NOT_EMPTY);
+
+    CHECK(DeleteFileW((d / L"a\\b\\c.txt").c_str()));
+    CHECK_FALSE(exists(d / L"a\\b\\c.txt"));
+    CHECK(RemoveDirectoryW((d / L"a\\b").c_str()));
+    CHECK(list(d / L"a").empty());
+}
+
+TEST_CASE("a folder with a few files is listed completely", "[fs]")
+{
+    TestImage image(L"few.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(CreateDirectoryW((d / L"few").c_str(), nullptr));
+    std::vector<std::wstring> expected;
+    for (int i = 10; i < 30; i++) {
+        expected.push_back(L"file" + std::to_wstring(i));
+        REQUIRE(write_file(d / (L"few\\" + expected.back()), "x"));
+    }
+    CHECK(list(d / L"few") == expected);
+}
+
+TEST_CASE("rename and move", "[fs]")
+{
+    TestImage image(L"rename.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(CreateDirectoryW((d / L"Folder").c_str(), nullptr));
+    REQUIRE(write_file(d / L"a.txt", "A"));
+    REQUIRE(write_file(d / L"b.txt", "B"));
+
+    CHECK_FALSE(MoveFileW((d / L"a.txt").c_str(), (d / L"b.txt").c_str()));
+    CHECK(GetLastError() == ERROR_ALREADY_EXISTS);
+    CHECK(read_file(d / L"b.txt") == "B");
+
+    CHECK(MoveFileW((d / L"a.txt").c_str(), (d / L"Folder\\New.txt").c_str()));
+    CHECK_FALSE(exists(d / L"a.txt"));
+    CHECK(read_file(d / L"Folder\\New.txt") == "A");
+
+    CHECK(MoveFileW((d / L"Folder").c_str(), (d / L"Other").c_str()));
+    CHECK(list(d.root) == std::vector<std::wstring>{ L"Other", L"b.txt", L"lost+found" });
+}
+
+TEST_CASE("names with accents, other alphabets and spaces", "[fs]")
+{
+    TestImage image(L"names.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    const std::wstring names[] = { L"a\u00e7\u00e3o.txt", L"\u65e5\u672c\u8a9e", L"with space" };
+    for (const auto& name : names) {
+        REQUIRE(write_file(d / name, "x"));
+        CHECK(read_file(d / name) == "x");
+    }
+    auto all = list(d.root);
+    for (const auto& name : names)
+        CHECK(std::count(all.begin(), all.end(), name) == 1);
+}
+
+TEST_CASE("Linux permissions and hidden files become attributes", "[fs]")
+{
+    TestImage image(L"attrs.img", [] {
+        img_write("/img/normal", "x");
+        img_write("/img/locked", "x");
+        img_write("/img/.hidden", "x");
+        ext4_mode_set("/img/normal", 0644);
+        ext4_mode_set("/img/locked", 0444);
+        ext4_mode_set("/img/.hidden", 0644);
+    });
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(GetFileAttributesW((d / L"normal").c_str()) == FILE_ATTRIBUTE_NORMAL);
+    CHECK(GetFileAttributesW((d / L"locked").c_str()) == FILE_ATTRIBUTE_READONLY);
+    CHECK(GetFileAttributesW((d / L".hidden").c_str()) == FILE_ATTRIBUTE_HIDDEN);
+    CHECK(GetFileAttributesW((d / L"lost+found").c_str()) == FILE_ATTRIBUTE_DIRECTORY);
+    CHECK_FALSE(write_file(d / L"locked", "changed", OPEN_ALWAYS));
+    CHECK(read_file(d / L"locked") == "x");
+}
+
+TEST_CASE("new files belong to the owner of their folder", "[fs]")
+{
+    TestImage image(L"owner.img", [] {
+        REQUIRE(ext4_dir_mk("/img/home") == EOK);
+        ext4_owner_set("/img/home", 1000, 1001);
+        ext4_mode_set("/img/home", 02755);
+    });
+    {
+        Drive d(image, false);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        REQUIRE(write_file(d / L"home\\f", "x"));
+        REQUIRE(CreateDirectoryW((d / L"home\\d").c_str(), nullptr));
+    }
+    image.edit([] {
+        uint32_t uid = 0, gid = 0, mode = 0;
+        CHECK(ext4_owner_get("/img/home/f", &uid, &gid) == EOK);
+        CHECK(uid == 1000);
+        CHECK(gid == 1001);
+        CHECK(ext4_mode_get("/img/home/f", &mode) == EOK);
+        CHECK((mode & 07777) == 0644);
+        CHECK(ext4_mode_get("/img/home/d", &mode) == EOK);
+        CHECK((mode & 07777) == 02755);
+    });
+}
+
+TEST_CASE("file times: now when created, and any time that is set", "[fs]")
+{
+    TestImage image(L"times.img");
+    const uint64_t second = 10000000ULL;
+    auto ticks = [](FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    FILETIME created, accessed, written, now;
+    const uint64_t want = ext4windows::posix_to_windows_filetime(1000000000);
+    {
+        Drive d(image, false);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        REQUIRE(write_file(d / L"a.txt", "x"));
+        GetSystemTimeAsFileTime(&now);
+        HANDLE h = CreateFileW((d / L"a.txt").c_str(), GENERIC_READ | FILE_WRITE_ATTRIBUTES, 0,
+                               nullptr, OPEN_EXISTING, 0, nullptr);
+        REQUIRE(h != INVALID_HANDLE_VALUE);
+        REQUIRE(GetFileTime(h, &created, &accessed, &written));
+        CHECK(ticks(now) - ticks(written) < 60 * second);
+        CHECK(ticks(now) - ticks(created) < 60 * second);
+        FILETIME set = { static_cast<DWORD>(want), static_cast<DWORD>(want >> 32) };
+        CHECK(SetFileTime(h, &set, &set, &set));
+        CloseHandle(h);
+    }
+    Drive d(image, true);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    REQUIRE(GetFileAttributesExW((d / L"a.txt").c_str(), GetFileExInfoStandard, &info));
+    CHECK(ticks(info.ftLastWriteTime) == want);
+    CHECK(ticks(info.ftLastAccessTime) == want);
+    CHECK(ticks(info.ftCreationTime) == want);
+}
+
+TEST_CASE("the drive shows label, type and free space", "[fs]")
+{
+    TestImage image(L"volume.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    wchar_t label[64] = {}, type[16] = {};
+    DWORD flags = 0;
+    REQUIRE(GetVolumeInformationW(d.root.c_str(), label, 64, nullptr, nullptr, &flags, type, 16));
+    CHECK(std::wstring(label) == L"TESTE");
+    CHECK(std::wstring(type) == L"ext4");
+    CHECK((flags & FILE_READ_ONLY_VOLUME) == 0);
+    ULARGE_INTEGER available, total, free;
+    REQUIRE(GetDiskFreeSpaceExW(d.root.c_str(), &available, &total, &free));
+    CHECK(total.QuadPart > 20ull * 1024 * 1024);
+    CHECK(total.QuadPart <= 32ull * 1024 * 1024);
+    CHECK(free.QuadPart < total.QuadPart);
+    CHECK(free.QuadPart > 0);
+}
+
+TEST_CASE("a read-only drive refuses changes and leaves the image untouched", "[fs]")
+{
+    TestImage image(L"readonly.img", [] {
+        img_write("/img/a.txt", "original");
+    });
+    const std::vector<char> before = image.bytes();
+    {
+        Drive d(image, true);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        CHECK(read_file(d / L"a.txt") == "original");
+        CHECK_FALSE(write_file(d / L"a.txt", "changed"));
+        CHECK_FALSE(write_file(d / L"new.txt", "new"));
+        CHECK_FALSE(CreateDirectoryW((d / L"dir").c_str(), nullptr));
+        CHECK_FALSE(DeleteFileW((d / L"a.txt").c_str()));
+        CHECK_FALSE(MoveFileW((d / L"a.txt").c_str(), (d / L"b.txt").c_str()));
+        CHECK(read_file(d / L"a.txt") == "original");
+    }
+    CHECK(image.bytes() == before);
+}
+
+TEST_CASE("two images can be mounted at the same time", "[fs]")
+{
+    TestImage one(L"one.img"), two(L"two.img");
+    Drive a(one, false);
+    REQUIRE(a.status == STATUS_SUCCESS);
+    Drive b(two, false);
+    REQUIRE(b.status == STATUS_SUCCESS);
+    CHECK(write_file(a / L"who", "one"));
+    CHECK(write_file(b / L"who", "two"));
+    CHECK(read_file(a / L"who") == "one");
+    CHECK(read_file(b / L"who") == "two");
+}
+
+TEST_CASE("a file that is not ext4 is refused", "[fs]")
+{
+    TestImage image(L"broken.img");
+    std::vector<char> zeros(4096);
+    image.poke(0, zeros.data(), zeros.size());
+    CHECK(Drive(image, true).status != STATUS_SUCCESS);
+    CHECK(Drive(image, false).status != STATUS_SUCCESS);
+}
+
+TEST_CASE("a drive letter in use is refused and the image stays usable", "[fs]")
+{
+    TestImage image(L"busy.img");
+    CHECK(Drive(image, false, L'C').status != STATUS_SUCCESS);
+    CHECK(Drive(image, false).status == STATUS_SUCCESS);
+}
+
+TEST_CASE("a disk that needs Linux recovery only mounts read-only", "[fs]")
+{
+    TestImage image(L"orphan.img");
+    const uint32_t inode = 12;
+    image.poke(1024 + 0xE8, &inode, sizeof(inode));   // s_last_orphan
+    CHECK(Drive(image, false).status == EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED);
+    CHECK(Drive(image, true).status == STATUS_SUCCESS);
+}
+
+// ============================================================
+//  Known bugs
+//
+//  Each test says what should happen. [!shouldfail] means it does not happen
+//  yet. When the bug is fixed the run turns red until the tag is removed, so
+//  the test then guards the fix. Only CHECK the bug itself: a failed REQUIRE
+//  in the setup would also count as the expected failure.
+// ============================================================
+
+// Windows reads a big folder in several calls. Every name must come back.
+// Whether names go missing depends on their length, so try several.
+TEST_CASE("BUG: a folder with many files is listed completely", "[fs][!shouldfail]")
+{
+    const int count = 500;
+    const int lengths[] = { 21, 41, 86 };
+    TestImage image(L"many.img", [&] {
+        for (int length : lengths) {
+            const std::string dir = "/img/" + std::to_string(length);
+            REQUIRE(ext4_dir_mk(dir.c_str()) == EOK);
+            for (int i = 1000; i < 1000 + count; i++)
+                img_write((dir + "/" + std::to_string(i) + std::string(length, 'x')).c_str(), "x");
+        }
+    });
+    Drive d(image, true);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    for (int length : lengths)
+        CHECK(list(d / std::to_wstring(length)).size() == count);
+}
+
+// Many programs save by writing a temporary file and moving it over the old one
+TEST_CASE("BUG: a file can be moved over another one", "[fs][!shouldfail]")
+{
+    TestImage image(L"replace.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(write_file(d / L"a.txt", "new"));
+    REQUIRE(write_file(d / L"b.txt", "old"));
+    CHECK(MoveFileExW((d / L"a.txt").c_str(), (d / L"b.txt").c_str(), MOVEFILE_REPLACE_EXISTING));
+    CHECK(read_file(d / L"b.txt") == "new");
+}
+
+TEST_CASE("BUG: creating a new file never erases one with the same name", "[fs][!shouldfail]")
+{
+    TestImage image(L"createnew.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(write_file(d / L"a.txt", "precious"));
+    CHECK_FALSE(write_file(d / L"a.txt", "", CREATE_NEW));
+    CHECK(read_file(d / L"a.txt") == "precious");
+}
+
+TEST_CASE("BUG: creating a folder that exists is refused", "[fs][!shouldfail]")
+{
+    TestImage image(L"mkdir.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(CreateDirectoryW((d / L"a").c_str(), nullptr));
+    CHECK_FALSE(CreateDirectoryW((d / L"a").c_str(), nullptr));
+}
+
+TEST_CASE("BUG: growing a file adds zeros, not old data", "[fs][!shouldfail]")
+{
+    TestImage image(L"grow.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(write_file(d / L"a.txt", "secret"));
+    for (LONG size : { 3, 6 }) {
+        HANDLE h = CreateFileW((d / L"a.txt").c_str(), GENERIC_WRITE, 0, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+        REQUIRE(h != INVALID_HANDLE_VALUE);
+        SetFilePointer(h, size, nullptr, FILE_BEGIN);
+        REQUIRE(SetEndOfFile(h));
+        CloseHandle(h);
+    }
+    CHECK(read_file(d / L"a.txt") == std::string("sec\0\0\0", 6));
+}

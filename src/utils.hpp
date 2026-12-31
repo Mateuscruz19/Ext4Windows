@@ -16,12 +16,9 @@
 
 #pragma once
 
-// Testable utility functions extracted from the codebase.
-// These are pure-logic functions with no Windows API dependencies
-// (except WideToUtf8 which uses WideCharToMultiByte).
-//
-// This header allows the test suite to call these functions directly
-// without needing to instantiate Ext4FileSystem, MountManager, etc.
+// Small functions with no state, used by the app and called directly by the
+// tests. The app must use these, never its own copy: a tested copy proves
+// nothing about the code that ships.
 
 #include <windows.h>
 #include <string>
@@ -139,7 +136,8 @@ inline uint32_t windows_filetime_to_posix(uint64_t win_time)
     const uint64_t EPOCH_DIFF = 116444736000000000ULL;
     if (win_time <= EPOCH_DIFF)
         return 0;
-    return static_cast<uint32_t>((win_time - EPOCH_DIFF) / 10000000ULL);
+    uint64_t seconds = (win_time - EPOCH_DIFF) / 10000000ULL;
+    return seconds > 0xFFFFFFFFULL ? 0xFFFFFFFFu : static_cast<uint32_t>(seconds);
 }
 
 // --- Permission Mapping: ext4 mode → Windows attributes ---
@@ -174,16 +172,6 @@ inline uint32_t ext4_mode_to_win_attributes(uint32_t mode, bool is_directory,
     return attrs;
 }
 
-// --- Parse Pipe Command ---
-// Extracts the action (first word) from a pipe command string.
-inline std::string parse_command_action(const std::string& cmd)
-{
-    size_t end = cmd.find(' ');
-    if (end == std::string::npos)
-        return cmd;
-    return cmd.substr(0, end);
-}
-
 // --- Normalize Drive Letter ---
 // Converts lowercase drive letter to uppercase.
 inline wchar_t normalize_drive_letter(wchar_t c)
@@ -191,23 +179,6 @@ inline wchar_t normalize_drive_letter(wchar_t c)
     if (c >= L'a' && c <= L'z')
         return c - 32;
     return c;
-}
-
-// --- Validate Mount Command ---
-// Returns an error string if the MOUNT command is invalid, or empty if valid.
-inline std::string validate_mount_command(const std::string& source,
-                                           const std::string& drive_str)
-{
-    if (source.empty() || drive_str.empty())
-        return "ERROR Usage: MOUNT <source_path> <drive_letter> [RW]";
-
-    if (drive_str.size() < 1 || !is_valid_drive_letter(drive_str[0]))
-        return "ERROR Invalid drive letter";
-
-    if (path_contains_traversal(source))
-        return "ERROR Path contains invalid sequences";
-
-    return "";  // Valid
 }
 
 // --- Integer Overflow Guard ---

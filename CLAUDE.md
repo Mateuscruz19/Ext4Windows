@@ -28,3 +28,11 @@ Certo: "Criei uma função `static` (que significa que ela só é visível dentr
 - **WinFsp** — framework FUSE para Windows (cria drives virtuais)
 - **lwext4** — biblioteca C que lê/escreve o formato ext4
 - **Qt 6** — GUI (futuro)
+
+## Regra de Testes
+Nenhuma função ou ação existe sem um teste que a prove.
+
+- Função nova vem com um teste que a executa e confere o resultado. Correção de bug vem com um teste que falhava antes dela.
+- O teste chama o código real de `src/`, nunca uma cópia, e não depende de arquivos do PC de ninguém.
+- `python scripts/check_tests.py <pasta do build Debug>` roda tudo e reprova função sem teste. `tests/untested.txt` é a dívida antiga: só pode diminuir.
+- Bug conhecido ganha um teste marcado com `[!shouldfail]`. A marca sai junto com a correção.

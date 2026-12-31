@@ -20,6 +20,7 @@
 #include "blockdev_file.hpp"
 #include "blockdev_partition.hpp"
 #include "debug_log.hpp"
+#include "utils.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -584,21 +585,11 @@ void MountManager::NotifyTray()
 
 // --- Path & Input Validation ---
 
-static bool is_valid_drive_letter(char c)
-{
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-
-static bool path_contains_traversal(const std::string& path)
-{
-    // Reject directory traversal sequences
-    if (path.find("..") != std::string::npos) return true;
-    // Reject null bytes (could truncate path in C APIs)
-    if (path.find('\0') != std::string::npos) return true;
-    return false;
-}
-
 // --- Command Dispatcher ---
+
+using ext4windows::is_valid_drive_letter;
+using ext4windows::normalize_drive_letter;
+using ext4windows::path_contains_traversal;
 
 static std::string dispatch_command(MountManager& manager,
                                      const std::string& cmd)
@@ -651,8 +642,7 @@ static std::string dispatch_command(MountManager& manager,
         if (path_contains_traversal(source))
             return "ERROR Path contains invalid sequences";
 
-        wchar_t drive_letter = static_cast<wchar_t>(drive_str[0]);
-        if (drive_letter >= L'a') drive_letter -= 32;
+        wchar_t drive_letter = normalize_drive_letter(drive_str[0]);
 
         // Convert source path to wide string
         int wlen = MultiByteToWideChar(CP_UTF8, 0, source.c_str(), -1,
@@ -689,8 +679,7 @@ static std::string dispatch_command(MountManager& manager,
         if (path_contains_traversal(device_path))
             return "ERROR Path contains invalid sequences";
 
-        wchar_t drive_letter = static_cast<wchar_t>(drive_str[0]);
-        if (drive_letter >= L'a') drive_letter -= 32;
+        wchar_t drive_letter = normalize_drive_letter(drive_str[0]);
         bool read_write = (rw_flag == "RW");
 
         // Convert device path to wide string
@@ -711,7 +700,7 @@ static std::string dispatch_command(MountManager& manager,
         iss >> drive_str;
         if (drive_str.empty())
             return "ERROR Usage: UNMOUNT <drive_letter>";
-        wchar_t drive_letter = static_cast<wchar_t>(drive_str[0]);
+        wchar_t drive_letter = normalize_drive_letter(drive_str[0]);
         return manager.Unmount(drive_letter);
     }
 

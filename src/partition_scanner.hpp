@@ -38,3 +38,6 @@ std::vector<PartitionInfo> scan_ext4_partitions();
 // Prints nothing. Returns ERROR_SUCCESS, ERROR_CANCELLED when the user refuses
 // the prompt, or another Windows error code.
 DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results);
+
+// True when the disk, partition or image at this path has the ext4 magic number
+bool check_ext4_superblock(const wchar_t* device_path);

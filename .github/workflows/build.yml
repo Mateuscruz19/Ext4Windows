@@ -30,6 +30,15 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
-      - name: Run unit tests
+      - name: Run all tests
         working-directory: build/tests
-        run: ctest --output-on-failure --exclude-regex "blockdev"
+        run: ctest --output-on-failure
+
+      # A Debug build keeps every function separate, so each can be measured
+      - name: Build for measuring
+        run: |
+          cmake -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Debug -B build-debug -S .
+          cmake --build build-debug
+
+      - name: Check that every function has a test
+        run: python scripts/check_tests.py build-debug

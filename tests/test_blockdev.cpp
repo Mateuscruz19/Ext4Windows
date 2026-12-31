@@ -14,260 +14,103 @@
 // You should have received a copy of the GNU General Public License along
 // with this program; if not, see <https://www.gnu.org/licenses/>.
 
-// Test Suite: Block Device Operations
-// Tests block device create/destroy cycles and ext4 mount/read integration.
-// These are integration tests that use real ext4 images.
+// The two block devices lwext4 reads and writes through: an image file and a
+// partition. The partition one also opens a plain file, so an image stands in
+// for a real disk here.
 
-#include <catch_amalgamated.hpp>
-#include <windows.h>
-
-#include "blockdev_file.hpp"
+#include "test_image.hpp"
 #include "blockdev_partition.hpp"
+#include "partition_scanner.hpp"
 
-extern "C" {
-#include <ext4.h>
+#include <cstring>
+
+static HANDLE open_handle(const std::wstring& path)
+{
+    return CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
 }
 
-// ============================================================
-//  File Block Device: Create / Destroy
-// ============================================================
-
-TEST_CASE("create_file_blockdev returns valid pointer for existing file", "[blockdev][file]")
+// Writes two blocks, reads them back and checks the bytes in the file
+static void check_read_write(ext4_blockdev* dev, const TestImage& image)
 {
-    struct ext4_blockdev* bdev = create_file_blockdev(
-        "C:/Users/Mateus/Ext4Windows/test.img");
-    REQUIRE(bdev != nullptr);
-    destroy_file_blockdev(bdev);
+    ext4_blockdev_iface* io = dev->bdif;
+    REQUIRE(io->open(dev) == EOK);
+    CHECK(dev->part_size == 32ull * 1024 * 1024);
+    CHECK(io->ph_bcnt == 32ull * 1024 * 1024 / 512);
+
+    char out[1024], in[1024] = {};
+    for (size_t i = 0; i < sizeof(out); i++)
+        out[i] = static_cast<char>(i * 7);
+    CHECK(io->bwrite(dev, out, 1000, 2) == EOK);
+    CHECK(io->bread(dev, in, 1000, 2) == EOK);
+    CHECK(memcmp(in, out, sizeof(out)) == 0);
+
+    CHECK(io->bread(dev, in, io->ph_bcnt, 1) != EOK);   // past the end
+    CHECK(io->close(dev) == EOK);
+    CHECK(memcmp(image.bytes().data() + 1000 * 512, out, sizeof(out)) == 0);
 }
 
-TEST_CASE("create_file_blockdev for nonexistent file: create succeeds but open fails", "[blockdev][file]")
+TEST_CASE("image file: read and write blocks", "[blockdev][file]")
 {
-    // create_file_blockdev allocates the struct but doesn't open the file.
-    // The actual open happens when ext4_device_register + ext4_mount is called.
-    // So we test that mount fails gracefully for a bad path.
-    struct ext4_blockdev* bdev = create_file_blockdev(
-        "C:/nonexistent/fake.img");
-    if (bdev) {
-        int rc = ext4_device_register(bdev, "bad_path_test");
-        if (rc == EOK) {
-            int mount_rc = ext4_mount("bad_path_test", "/bad_mnt/", true);
-            CHECK(mount_rc != EOK);  // Mount should fail
-            ext4_device_unregister("bad_path_test");
-        }
-        destroy_file_blockdev(bdev);
-    }
+    TestImage image(L"bd1.img");
+    ext4_blockdev* dev = image.open();
+    check_read_write(dev, image);
+    destroy_file_blockdev(dev);
 }
 
-TEST_CASE("destroy_file_blockdev handles null safely", "[blockdev][file]")
+TEST_CASE("partition: read and write blocks by path and by handle", "[blockdev][partition]")
 {
-    destroy_file_blockdev(nullptr);  // Should not crash
+    TestImage image(L"bd2.img");
+    ext4_blockdev* dev = create_partition_blockdev(image.path.c_str(), false);
+    check_read_write(dev, image);
+    destroy_partition_blockdev(dev);
+
+    dev = create_partition_blockdev_from_handle(open_handle(image.path), false);
+    check_read_write(dev, image);
+    // The handle comes from the elevated helper and cannot be opened again,
+    // so it must survive a close
+    CHECK(dev->bdif->open(dev) == EOK);
+    destroy_partition_blockdev(dev);
 }
 
-TEST_CASE("create_file_blockdev: multiple create/destroy cycles", "[blockdev][file]")
+TEST_CASE("partition: read-only refuses writes", "[blockdev][partition]")
 {
-    // Ensure no resource leaks over repeated cycles
-    for (int i = 0; i < 10; i++) {
-        struct ext4_blockdev* bdev = create_file_blockdev(
-            "C:/Users/Mateus/Ext4Windows/test.img");
-        REQUIRE(bdev != nullptr);
-        destroy_file_blockdev(bdev);
-    }
+    TestImage image(L"bd3.img");
+    const auto before = image.bytes();
+    ext4_blockdev* dev = create_partition_blockdev(image.path.c_str(), true);
+    REQUIRE(dev->bdif->open(dev) == EOK);
+    char block[512] = { 'x' };
+    CHECK(dev->bdif->bwrite(dev, block, 0, 1) == EPERM);
+    CHECK(dev->bdif->bread(dev, block, 0, 1) == EOK);
+    destroy_partition_blockdev(dev);
+    CHECK(image.bytes() == before);
 }
 
-// ============================================================
-//  Partition Block Device: Create / Destroy
-// ============================================================
-
-TEST_CASE("create_partition_blockdev returns valid pointer", "[blockdev][partition]")
+TEST_CASE("missing files and disks fail to open", "[blockdev]")
 {
-    // Use a fake path - we only test allocation, not opening
-    struct ext4_blockdev* bdev = create_partition_blockdev(
-        L"\\\\.\\PhysicalDrive99", true);
-    REQUIRE(bdev != nullptr);
-    destroy_partition_blockdev(bdev);
+    ext4_blockdev* file = create_file_blockdev("C:/nonexistent/fake.img");
+    CHECK(file->bdif->open(file) == EIO);
+    destroy_file_blockdev(file);
+    ext4_blockdev* disk = create_partition_blockdev(L"\\\\.\\PhysicalDrive99", true);
+    CHECK(disk->bdif->open(disk) == EIO);
+    destroy_partition_blockdev(disk);
 }
 
-TEST_CASE("create_partition_blockdev_from_handle with INVALID_HANDLE", "[blockdev][partition]")
+TEST_CASE("destroying a null device does nothing", "[blockdev]")
 {
-    struct ext4_blockdev* bdev = create_partition_blockdev_from_handle(
-        INVALID_HANDLE_VALUE, true);
-    REQUIRE(bdev != nullptr);
-    // Don't try to open it - just verify allocation works
-    destroy_partition_blockdev(bdev);
+    destroy_file_blockdev(nullptr);
+    destroy_partition_blockdev(nullptr);
+    SUCCEED();
 }
 
-TEST_CASE("destroy_partition_blockdev handles null safely", "[blockdev][partition]")
+TEST_CASE("an ext4 partition is recognised by its magic number", "[scan]")
 {
-    destroy_partition_blockdev(nullptr);  // Should not crash
-}
-
-TEST_CASE("create_partition_blockdev: read-only vs read-write", "[blockdev][partition]")
-{
-    struct ext4_blockdev* bdev_ro = create_partition_blockdev(L"\\\\.\\X:", true);
-    struct ext4_blockdev* bdev_rw = create_partition_blockdev(L"\\\\.\\X:", false);
-    REQUIRE(bdev_ro != nullptr);
-    REQUIRE(bdev_rw != nullptr);
-    destroy_partition_blockdev(bdev_ro);
-    destroy_partition_blockdev(bdev_rw);
-}
-
-// ============================================================
-//  Full ext4 Mount / Read / Unmount Cycle
-// ============================================================
-
-TEST_CASE("ext4 mount and unmount cycle", "[blockdev][ext4][integration]")
-{
-    struct ext4_blockdev* bdev = create_file_blockdev(
-        "C:/Users/Mateus/Ext4Windows/test.img");
-    REQUIRE(bdev != nullptr);
-
-    int rc = ext4_device_register(bdev, "test_mount");
-    REQUIRE(rc == EOK);
-
-    rc = ext4_mount("test_mount", "/test_mnt/", true);
-    REQUIRE(rc == EOK);
-
-    rc = ext4_umount("/test_mnt/");
-    CHECK(rc == EOK);
-
-    ext4_device_unregister("test_mount");
-    destroy_file_blockdev(bdev);
-}
-
-TEST_CASE("ext4 read root directory", "[blockdev][ext4][integration]")
-{
-    struct ext4_blockdev* bdev = create_file_blockdev(
-        "C:/Users/Mateus/Ext4Windows/test.img");
-    REQUIRE(bdev != nullptr);
-
-    REQUIRE(ext4_device_register(bdev, "test_readdir") == EOK);
-    REQUIRE(ext4_mount("test_readdir", "/test_rd/", true) == EOK);
-
-    ext4_dir dir;
-    int rc = ext4_dir_open(&dir, "/test_rd/");
-    REQUIRE(rc == EOK);
-
-    int entry_count = 0;
-    const ext4_direntry* de;
-    while ((de = ext4_dir_entry_next(&dir)) != nullptr) {
-        entry_count++;
-        // Every entry must have a non-zero inode
-        CHECK(de->inode != 0);
-        // Entry name must not be empty
-        CHECK(de->name_length > 0);
-    }
-
-    ext4_dir_close(&dir);
-
-    // Root directory must have at least "." and ".." entries
-    CHECK(entry_count >= 2);
-
-    ext4_umount("/test_rd/");
-    ext4_device_unregister("test_readdir");
-    destroy_file_blockdev(bdev);
-}
-
-TEST_CASE("ext4 read file contents", "[blockdev][ext4][integration]")
-{
-    struct ext4_blockdev* bdev = create_file_blockdev(
-        "C:/Users/Mateus/Ext4Windows/test.img");
-    REQUIRE(bdev != nullptr);
-
-    REQUIRE(ext4_device_register(bdev, "test_fread") == EOK);
-    REQUIRE(ext4_mount("test_fread", "/test_fr/", true) == EOK);
-
-    // Try to open a file (may or may not exist in test image)
-    ext4_file f;
-    int rc = ext4_fopen(&f, "/test_fr/hello.txt", "r");
-    if (rc == EOK) {
-        char buf[1024] = {};
-        size_t bytes_read = 0;
-        rc = ext4_fread(&f, buf, sizeof(buf) - 1, &bytes_read);
-        CHECK(rc == EOK);
-        CHECK(bytes_read > 0);
-        ext4_fclose(&f);
-    }
-    // If file doesn't exist, that's OK — we still tested the mount
-
-    ext4_umount("/test_fr/");
-    ext4_device_unregister("test_fread");
-    destroy_file_blockdev(bdev);
-}
-
-TEST_CASE("ext4 get file/dir info", "[blockdev][ext4][integration]")
-{
-    struct ext4_blockdev* bdev = create_file_blockdev(
-        "C:/Users/Mateus/Ext4Windows/test.img");
-    REQUIRE(bdev != nullptr);
-
-    REQUIRE(ext4_device_register(bdev, "test_info") == EOK);
-    REQUIRE(ext4_mount("test_info", "/test_info/", true) == EOK);
-
-    // Root directory should be accessible
-    uint32_t mode = 0;
-    int rc = ext4_mode_get("/test_info/", &mode);
-    CHECK(rc == EOK);
-    // Root dir should have directory bit set (S_IFDIR = 0x4000)
-    CHECK((mode & 0xF000) == 0x4000);
-
-    ext4_umount("/test_info/");
-    ext4_device_unregister("test_info");
-    destroy_file_blockdev(bdev);
-}
-
-TEST_CASE("ext4 timestamps are readable", "[blockdev][ext4][integration]")
-{
-    struct ext4_blockdev* bdev = create_file_blockdev(
-        "C:/Users/Mateus/Ext4Windows/test.img");
-    REQUIRE(bdev != nullptr);
-
-    REQUIRE(ext4_device_register(bdev, "test_time") == EOK);
-    REQUIRE(ext4_mount("test_time", "/test_time/", true) == EOK);
-
-    uint32_t atime = 0, mtime = 0, ctime = 0;
-    int rc = ext4_atime_get("/test_time/", &atime);
-    CHECK(rc == EOK);
-    rc = ext4_mtime_get("/test_time/", &mtime);
-    CHECK(rc == EOK);
-    rc = ext4_ctime_get("/test_time/", &ctime);
-    CHECK(rc == EOK);
-
-    // Timestamps should be nonzero for any real filesystem
-    CHECK(mtime > 0);
-    CHECK(ctime > 0);
-
-    ext4_umount("/test_time/");
-    ext4_device_unregister("test_time");
-    destroy_file_blockdev(bdev);
-}
-
-// ============================================================
-//  Error handling
-// ============================================================
-
-TEST_CASE("ext4_mount with invalid device name fails gracefully", "[blockdev][ext4][error]")
-{
-    int rc = ext4_mount("nonexistent_device", "/bad/", true);
-    CHECK(rc != EOK);
-}
-
-TEST_CASE("ext4_device_register with null name fails", "[blockdev][ext4][error]")
-{
-    // lwext4 may accept nullptr bdev (implementation detail), so instead
-    // test that registering with duplicate name fails
-    struct ext4_blockdev* bdev = create_file_blockdev(
-        "C:/Users/Mateus/Ext4Windows/test.img");
-    REQUIRE(bdev != nullptr);
-
-    int rc1 = ext4_device_register(bdev, "dup_test");
-    REQUIRE(rc1 == EOK);
-
-    // Second register with same name should fail
-    int rc2 = ext4_device_register(bdev, "dup_test");
-    CHECK(rc2 != EOK);
-
-    ext4_device_unregister("dup_test");
-    destroy_file_blockdev(bdev);
+    TestImage image(L"bd4.img");
+    CHECK(check_ext4_superblock(image.path.c_str()));
+    const char zero[2] = {};
+    image.poke(1024 + 56, zero, sizeof(zero));   // s_magic
+    CHECK_FALSE(check_ext4_superblock(image.path.c_str()));
+    CHECK_FALSE(check_ext4_superblock(L"C:\\nonexistent\\fake.img"));
 }
 
 TEST_CASE("file_blockdev opens a path with accents", "[blockdev][file]")

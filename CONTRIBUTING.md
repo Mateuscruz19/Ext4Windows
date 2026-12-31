@@ -44,7 +44,21 @@ cd build/tests
 ctest --output-on-failure
 ```
 
-Note: `test_blockdev` requires a `test.img` ext4 image in the project root. Other tests run without external files.
+The tests create their own ext4 images and mount them on a free drive letter. They use a separate server, so an installed Ext4Windows is not touched.
+
+### Every function needs a test
+
+A new function or action comes with a test that runs it and checks the result. A bug fix comes with a test that failed before the fix.
+
+```bash
+cmake -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Debug -B build-debug -S .
+cmake --build build-debug
+python scripts/check_tests.py build-debug
+```
+
+This runs all tests and fails if a function in `src/` was never executed. Older functions without a test are listed in `tests/untested.txt`. That list should only get shorter. GitHub runs the same check on every push and pull request.
+
+A known bug gets a test tagged `[!shouldfail]` that says what should happen. Remove the tag together with the fix.
 
 ## Submitting Changes
 

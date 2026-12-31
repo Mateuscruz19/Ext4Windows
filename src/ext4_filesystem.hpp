@@ -127,7 +127,6 @@ private:
     // Helpers
     static Ext4FileSystem* GetSelf(FSP_FILE_SYSTEM* FileSystem);
     NTSTATUS FillFileInfo(const char* path, FSP_FSCTL_FILE_INFO* FileInfo);
-    static std::string WideToUtf8(const wchar_t* wide);
     std::string ToExt4Path(const wchar_t* win_path);
 
     FSP_FILE_SYSTEM* fs_ = nullptr;

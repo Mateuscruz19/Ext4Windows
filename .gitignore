@@ -35,6 +35,7 @@ Desktop.ini
 *.vhd
 *.diskpart
 test_*
+!tests/test_*
 
 # Release artifacts
 *.zip

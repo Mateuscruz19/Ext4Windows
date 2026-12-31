@@ -16,6 +16,7 @@
 
 #include "ext4_filesystem.hpp"
 #include "debug_log.hpp"
+#include "utils.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -26,8 +27,6 @@
 
 namespace {
 
-constexpr uint64_t WINDOWS_TO_UNIX_EPOCH_TICKS = 116444736000000000ULL;
-
 uint32_t current_unix_time()
 {
     FILETIME file_time = {};
@@ -35,13 +34,7 @@ uint32_t current_unix_time()
 
     uint64_t ticks = (static_cast<uint64_t>(file_time.dwHighDateTime) << 32) |
                      file_time.dwLowDateTime;
-    if (ticks <= WINDOWS_TO_UNIX_EPOCH_TICKS)
-        return 0;
-
-    uint64_t seconds =
-        (ticks - WINDOWS_TO_UNIX_EPOCH_TICKS) / 10000000ULL;
-    return static_cast<uint32_t>(
-        seconds > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : seconds);
+    return ext4windows::windows_filetime_to_posix(ticks);
 }
 
 void set_created_timestamps(const char* path)
@@ -128,45 +121,11 @@ std::mutex& Ext4FileSystem::global_ext4_mutex()
     return mtx;
 }
 
-// Convert wide string (UTF-16) to UTF-8
-std::string Ext4FileSystem::WideToUtf8(const wchar_t* wide)
-{
-    if (!wide || !*wide)
-        return "";
-
-    int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 0)
-        return "";
-
-    std::string result(len - 1, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide, -1, result.data(), len, nullptr, nullptr);
-    return result;
-}
-
-// Convert Windows path (backslashes) to ext4 path (forward slashes).
-// Prepends the per-instance lwext4 mount point so that "/hello.txt"
-// becomes "/mnt_Z/hello.txt" (where Z is the instance ID).
+// Convert a Windows path to an ext4 path inside this instance's mount point:
+// "\\hello.txt" becomes "/mnt_Z/hello.txt" (where Z is the instance ID).
 std::string Ext4FileSystem::ToExt4Path(const wchar_t* win_path)
 {
-    std::string path = WideToUtf8(win_path);
-
-    // Replace backslashes with forward slashes
-    std::replace(path.begin(), path.end(), '\\', '/');
-
-    // Ensure leading slash
-    if (path.empty() || path[0] != '/')
-        path = "/" + path;
-
-    // Prepend mount point: "/mnt_Z/" + "hello.txt" = "/mnt_Z/hello.txt"
-    // For root: just return "/mnt_Z/"
-    // mount_point_ already ends with "/" (e.g. "/mnt_Z/")
-    if (path == "/")
-        return mount_point_;
-
-    // Strip leading "/" from path since mount_point_ already ends with "/"
-    if (path[0] == '/')
-        path = path.substr(1);
-    return mount_point_ + path;
+    return ext4windows::to_ext4_path(win_path, mount_point_);
 }
 
 Ext4FileSystem* Ext4FileSystem::GetSelf(FSP_FILE_SYSTEM* FileSystem)
@@ -549,30 +508,15 @@ NTSTATUS Ext4FileSystem::FillFileInfo(const char* path,
     //
     // Docs: https://en.cppreference.com/w/cpp/filesystem/perms
     //       https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants
-    uint32_t mode = 0;
-    if (ext4_mode_get(path, &mode) == EOK) {
-        // Check owner write permission: bit 7 (0200 in octal)
-        // This is like checking: (st_mode & stat.S_IWUSR) in Python
-        bool owner_can_write = (mode & 0200) != 0;
-        if (!owner_can_write && !is_directory) {
-            FileInfo->FileAttributes |= FILE_ATTRIBUTE_READONLY;
-        }
-    }
-
     // Hidden files: in Linux, files starting with '.' are hidden.
-    // Map this to FILE_ATTRIBUTE_HIDDEN on Windows so they don't
-    // clutter the Explorer view (just like Linux file managers hide them).
-    const char* basename = strrchr(path, '/');
-    if (basename && basename[1] == '.') {
-        FileInfo->FileAttributes |= FILE_ATTRIBUTE_HIDDEN;
-    }
+    uint32_t mode = 0;
+    if (ext4_mode_get(path, &mode) != EOK)
+        mode = 0200;  // unknown: do not mark it read-only
+    const char* slash = strrchr(path, '/');
+    FileInfo->FileAttributes = ext4windows::ext4_mode_to_win_attributes(
+        mode, is_directory, slash ? slash + 1 : path);
 
     // Read timestamps from ext4 (POSIX seconds → Windows FILETIME)
-    // Windows FILETIME = 100-nanosecond intervals since 1601-01-01
-    // POSIX time = seconds since 1970-01-01
-    // Difference = 11644473600 seconds
-    const uint64_t EPOCH_DIFF = 116444736000000000ULL; // in 100ns units
-
     uint32_t atime = 0, mtime = 0, ctime = 0, crtime = 0;
     ext4_atime_get(path, &atime);
     ext4_mtime_get(path, &mtime);
@@ -583,15 +527,10 @@ NTSTATUS Ext4FileSystem::FillFileInfo(const char* path,
     if (crtime == 0)
         crtime = ctime;
 
-    uint64_t atime_win  = static_cast<uint64_t>(atime)  * 10000000ULL + EPOCH_DIFF;
-    uint64_t mtime_win  = static_cast<uint64_t>(mtime)  * 10000000ULL + EPOCH_DIFF;
-    uint64_t ctime_win  = static_cast<uint64_t>(ctime)  * 10000000ULL + EPOCH_DIFF;
-    uint64_t crtime_win = static_cast<uint64_t>(crtime) * 10000000ULL + EPOCH_DIFF;
-
-    FileInfo->CreationTime   = crtime_win;  // ext4 crtime → Windows creation time
-    FileInfo->LastAccessTime = atime_win;
-    FileInfo->LastWriteTime  = mtime_win;
-    FileInfo->ChangeTime     = ctime_win;   // ext4 ctime → Windows change time
+    FileInfo->CreationTime   = ext4windows::posix_to_windows_filetime(crtime);  // ext4 crtime → Windows creation time
+    FileInfo->LastAccessTime = ext4windows::posix_to_windows_filetime(atime);
+    FileInfo->LastWriteTime  = ext4windows::posix_to_windows_filetime(mtime);
+    FileInfo->ChangeTime     = ext4windows::posix_to_windows_filetime(ctime);   // ext4 ctime → Windows change time
     FileInfo->IndexNumber = 0;
     FileInfo->HardLinks = 1;
     FileInfo->ReparseTag = 0;
@@ -1159,27 +1098,24 @@ NTSTATUS NTAPI Ext4FileSystem::OnSetBasicInfo(FSP_FILE_SYSTEM* FileSystem,
     if (self->read_only_)
         return self->FillFileInfo(path.c_str(), FileInfo);
 
-    // Windows-to-POSIX epoch difference
-    const uint64_t EPOCH_DIFF = 116444736000000000ULL;
-
     // Convert FILETIME to POSIX seconds
     if (LastAccessTime != 0) {
-        uint32_t atime = static_cast<uint32_t>((LastAccessTime - EPOCH_DIFF) / 10000000ULL);
+        uint32_t atime = ext4windows::windows_filetime_to_posix(LastAccessTime);
         ext4_atime_set(path.c_str(), atime);
     }
 
     if (LastWriteTime != 0) {
-        uint32_t mtime = static_cast<uint32_t>((LastWriteTime - EPOCH_DIFF) / 10000000ULL);
+        uint32_t mtime = ext4windows::windows_filetime_to_posix(LastWriteTime);
         ext4_mtime_set(path.c_str(), mtime);
     }
 
     if (CreationTime != 0) {
-        uint32_t crtime = static_cast<uint32_t>((CreationTime - EPOCH_DIFF) / 10000000ULL);
+        uint32_t crtime = ext4windows::windows_filetime_to_posix(CreationTime);
         ext4_crtime_set(path.c_str(), crtime);  // write to ext4 crtime, not ctime
     }
 
     if (ChangeTime != 0) {
-        uint32_t ctime = static_cast<uint32_t>((ChangeTime - EPOCH_DIFF) / 10000000ULL);
+        uint32_t ctime = ext4windows::windows_filetime_to_posix(ChangeTime);
         ext4_ctime_set(path.c_str(), ctime);
     }
 

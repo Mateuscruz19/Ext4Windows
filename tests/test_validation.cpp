@@ -19,7 +19,7 @@
 // the application rejects malicious inputs.
 
 #include <catch_amalgamated.hpp>
-#include "test_utils.hpp"
+#include "utils.hpp"
 
 using namespace ext4windows;
 
@@ -136,42 +136,6 @@ TEST_CASE("normalize_drive_letter preserves uppercase", "[validation][drive]")
 }
 
 // ============================================================
-//  Validate Mount Command
-// ============================================================
-
-TEST_CASE("validate_mount_command rejects empty source", "[validation][mount]")
-{
-    auto err = validate_mount_command("", "Z");
-    CHECK_FALSE(err.empty());
-    CHECK(err.find("ERROR") != std::string::npos);
-}
-
-TEST_CASE("validate_mount_command rejects empty drive", "[validation][mount]")
-{
-    auto err = validate_mount_command("C:\\test.img", "");
-    CHECK_FALSE(err.empty());
-}
-
-TEST_CASE("validate_mount_command rejects invalid drive letter", "[validation][mount]")
-{
-    auto err = validate_mount_command("C:\\test.img", "1");
-    CHECK(err.find("Invalid drive letter") != std::string::npos);
-}
-
-TEST_CASE("validate_mount_command rejects path traversal", "[validation][mount]")
-{
-    auto err = validate_mount_command("C:\\..\\Windows\\System32", "Z");
-    CHECK(err.find("invalid sequences") != std::string::npos);
-}
-
-TEST_CASE("validate_mount_command accepts valid commands", "[validation][mount]")
-{
-    CHECK(validate_mount_command("C:\\linux.img", "Z").empty());
-    CHECK(validate_mount_command("/home/user/disk.img", "A").empty());
-    CHECK(validate_mount_command("test.img", "z").empty());
-}
-
-// ============================================================
 //  Integer Overflow Guard
 // ============================================================
 
@@ -198,25 +162,4 @@ TEST_CASE("would_overflow_dword boundary: exact limit", "[validation][overflow]"
     // 0xFFFFFFFF / 512 = 8388607
     CHECK(would_overflow_dword(8388607, 512) == false);
     CHECK(would_overflow_dword(8388608, 512) == true);
-}
-
-// ============================================================
-//  Parse Command Action
-// ============================================================
-
-TEST_CASE("parse_command_action extracts first word", "[validation][protocol]")
-{
-    CHECK(parse_command_action("MOUNT C:\\test.img Z") == "MOUNT");
-    CHECK(parse_command_action("UNMOUNT Z") == "UNMOUNT");
-    CHECK(parse_command_action("STATUS") == "STATUS");
-    CHECK(parse_command_action("QUIT") == "QUIT");
-    CHECK(parse_command_action("SCAN") == "SCAN");
-    CHECK(parse_command_action("MOUNT_PARTITION Z RO \\\\.\\Harddisk0Partition2") == "MOUNT_PARTITION");
-}
-
-TEST_CASE("parse_command_action handles edge cases", "[validation][protocol]")
-{
-    CHECK(parse_command_action("") == "");
-    CHECK(parse_command_action("SINGLE") == "SINGLE");
-    CHECK(parse_command_action("  leading_space") == "");  // first "word" is empty before space
 }

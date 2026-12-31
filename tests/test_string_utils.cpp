@@ -18,7 +18,7 @@
 // Tests all string conversion and path manipulation functions.
 
 #include <catch_amalgamated.hpp>
-#include "test_utils.hpp"
+#include "utils.hpp"
 
 using namespace ext4windows;
 

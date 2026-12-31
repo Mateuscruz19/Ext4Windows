@@ -53,6 +53,7 @@ add_executable(test_blockdev
     test_blockdev.cpp
     ${CMAKE_SOURCE_DIR}/src/blockdev_file.cpp
     ${CMAKE_SOURCE_DIR}/src/blockdev_partition.cpp
+    ${CMAKE_SOURCE_DIR}/src/partition_scanner.cpp
 )
 target_include_directories(test_blockdev PRIVATE ${TEST_INCLUDES})
 target_link_libraries(test_blockdev PRIVATE catch2_main lwext4)
@@ -62,6 +63,42 @@ add_executable(test_modern_ext4 test_modern_ext4.cpp)
 target_include_directories(test_modern_ext4 PRIVATE ${TEST_INCLUDES})
 target_link_libraries(test_modern_ext4 PRIVATE catch2_main lwext4)
 target_compile_definitions(test_modern_ext4 PRIVATE UNICODE _UNICODE NOMINMAX)
+
+# --- Real mounts (need WinFsp installed) ---
+
+# Copy the WinFsp DLL next to the test programs
+add_custom_target(winfsp_dll_for_tests
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_winfsp_dll}" "${CMAKE_CURRENT_BINARY_DIR}"
+)
+
+# Mounts an image as a drive and uses it through normal Windows calls
+add_executable(test_filesystem
+    test_filesystem.cpp
+    ${CMAKE_SOURCE_DIR}/src/ext4_filesystem.cpp
+    ${CMAKE_SOURCE_DIR}/src/blockdev_file.cpp
+)
+target_include_directories(test_filesystem PRIVATE ${TEST_INCLUDES})
+target_link_libraries(test_filesystem PRIVATE catch2_main lwext4 WinFsp::WinFsp)
+target_compile_definitions(test_filesystem PRIVATE UNICODE _UNICODE NOMINMAX)
+add_dependencies(test_filesystem winfsp_dll_for_tests)
+
+# Same program as ext4w, but with its own server, so running the tests never
+# touches the drives of an installed copy
+get_target_property(_ext4w_sources ext4w SOURCES)
+list(TRANSFORM _ext4w_sources PREPEND "${CMAKE_SOURCE_DIR}/")
+add_executable(ext4w_test ${_ext4w_sources})
+target_include_directories(ext4w_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(ext4w_test PRIVATE lwext4 WinFsp::WinFsp)
+target_compile_definitions(ext4w_test PRIVATE
+    UNICODE _UNICODE NOMINMAX EXT4W_CLI_ONLY EXT4W_TEST_INSTANCE)
+add_dependencies(ext4w_test winfsp_dll_for_tests)
+
+# Runs ext4w_test.exe the way a user would and checks output and exit codes
+add_executable(test_cli_run test_cli_run.cpp ${CMAKE_SOURCE_DIR}/src/blockdev_file.cpp)
+target_include_directories(test_cli_run PRIVATE ${TEST_INCLUDES})
+target_link_libraries(test_cli_run PRIVATE catch2_main lwext4)
+target_compile_definitions(test_cli_run PRIVATE UNICODE _UNICODE NOMINMAX EXT4W_TEST_INSTANCE)
+add_dependencies(test_cli_run ext4w_test ext4windows)
 
 # Register all tests with CTest
 enable_testing()
@@ -73,3 +110,8 @@ add_test(NAME format_size   COMMAND test_format_size)
 add_test(NAME cli_args      COMMAND test_cli_args)
 add_test(NAME blockdev      COMMAND test_blockdev)
 add_test(NAME modern_ext4   COMMAND test_modern_ext4)
+add_test(NAME filesystem    COMMAND test_filesystem)
+add_test(NAME cli_run       COMMAND test_cli_run)
+
+# Both pick a free drive letter, so they must not run at the same time
+set_tests_properties(filesystem cli_run PROPERTIES RESOURCE_LOCK drive_letters TIMEOUT 120)

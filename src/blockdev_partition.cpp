@@ -15,6 +15,7 @@
 // with this program; if not, see <https://www.gnu.org/licenses/>.
 
 #include "blockdev_partition.hpp"
+#include "utils.hpp"
 #include "debug_log.hpp"
 
 #include <windows.h>
@@ -114,7 +115,7 @@ static int part_bread(struct ext4_blockdev* bdev, void* buf, uint64_t blk_id,
     }
 
     // Guard against integer overflow: blk_cnt * BLOCK_SIZE
-    if (blk_cnt > 0xFFFFFFFFULL / BLOCK_SIZE)
+    if (ext4windows::would_overflow_dword(blk_cnt, BLOCK_SIZE))
         return ENOMEM;
 
     DWORD bytes_to_read = static_cast<DWORD>(blk_cnt) * BLOCK_SIZE;
@@ -162,7 +163,7 @@ static int part_bwrite(struct ext4_blockdev* bdev, const void* buf,
         return EIO;
 
     // Guard against integer overflow: blk_cnt * BLOCK_SIZE
-    if (blk_cnt > 0xFFFFFFFFULL / BLOCK_SIZE)
+    if (ext4windows::would_overflow_dword(blk_cnt, BLOCK_SIZE))
         return ENOMEM;
 
     DWORD bytes_to_write = static_cast<DWORD>(blk_cnt) * BLOCK_SIZE;

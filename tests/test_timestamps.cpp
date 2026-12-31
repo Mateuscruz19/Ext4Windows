@@ -19,7 +19,7 @@
 // Critical for correct file dates in Explorer.
 
 #include <catch_amalgamated.hpp>
-#include "test_utils.hpp"
+#include "utils.hpp"
 
 using namespace ext4windows;
 
@@ -136,4 +136,11 @@ TEST_CASE("timestamp roundtrip: many sequential values", "[timestamp][roundtrip]
         uint32_t back = windows_filetime_to_posix(win);
         CHECK(back == t);
     }
+}
+
+TEST_CASE("windows_filetime_to_posix stops at the 32-bit limit", "[timestamp]")
+{
+    // One second past 2106-02-07 must not wrap around to 1970
+    uint64_t past = posix_to_windows_filetime(0xFFFFFFFFu) + 10000000ULL;
+    CHECK(windows_filetime_to_posix(past) == 0xFFFFFFFFu);
 }

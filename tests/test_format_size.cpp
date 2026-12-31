@@ -18,7 +18,7 @@
 // Tests human-readable byte size formatting (used in partition scanner UI).
 
 #include <catch_amalgamated.hpp>
-#include "test_utils.hpp"
+#include "utils.hpp"
 
 using namespace ext4windows;
 

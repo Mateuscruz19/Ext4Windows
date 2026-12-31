@@ -19,7 +19,7 @@
 // Critical for correct file display in Explorer.
 
 #include <catch_amalgamated.hpp>
-#include "test_utils.hpp"
+#include "utils.hpp"
 
 using namespace ext4windows;
 

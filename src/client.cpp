@@ -18,12 +18,15 @@
 #include "pipe_protocol.hpp"
 #include "partition_scanner.hpp"
 #include "debug_log.hpp"
+#include "utils.hpp"
 
 #include <windows.h>
 #include <cstdio>
 #include <sstream>
 #include <string>
 #include <vector>
+
+using ext4windows::wide_to_utf8;
 
 namespace {
 
@@ -35,17 +38,6 @@ struct Utf8Console {
     Utf8Console() { SetConsoleOutputCP(CP_UTF8); }
     ~Utf8Console() { if (previous) SetConsoleOutputCP(previous); }
 };
-
-std::string to_utf8(const std::wstring& wide)
-{
-    if (wide.empty()) return "";
-    int len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
-                                  nullptr, 0, nullptr, nullptr);
-    std::string result(len, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
-                        result.data(), len, nullptr, nullptr);
-    return result;
-}
 
 void print_error(const std::string& message)
 {
@@ -204,14 +196,14 @@ int do_mount(const CliArgs& args)
             if (!(used & (1u << (letter - L'A'))))
                 drive = letter;
         if (!drive) {
-            print_error("no free drive letter for " + to_utf8(source));
+            print_error("no free drive letter for " + wide_to_utf8(source.c_str()));
             result = EXIT_FAILED;
             continue;
         }
 
         MountInfo info;
         info.drive = static_cast<char>(drive);
-        info.source = to_utf8(path);
+        info.source = wide_to_utf8(path.c_str());
         info.read_only = !args.read_write;
 
         std::string command = is_partition ? "MOUNT_PARTITION " : "MOUNT ";
