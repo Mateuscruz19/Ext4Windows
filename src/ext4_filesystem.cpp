@@ -1240,30 +1240,46 @@ NTSTATUS NTAPI Ext4FileSystem::OnRename(FSP_FILE_SYSTEM* FileSystem,
     dbg("Rename: '%s' -> '%s' replace=%d",
         old_path.c_str(), new_path.c_str(), (int)ReplaceIfExists);
 
-    // Check if destination already exists
-    if (!ReplaceIfExists) {
-        ext4_file f;
-        std::memset(&f, 0, sizeof(f));
+    if (old_path == new_path)
+        return STATUS_SUCCESS;
 
-        if (ext4_fopen(&f, new_path.c_str(), "rb") == EOK) {
-            ext4_fclose(&f);
-            return STATUS_OBJECT_NAME_COLLISION;
-        }
-
+    const bool replacing =
+        ext4_inode_exist(new_path.c_str(), EXT4_DE_UNKNOWN) == EOK;
+    if (replacing && !ReplaceIfExists)
+        return STATUS_OBJECT_NAME_COLLISION;
+    // Windows never replaces a folder, nor a file by a folder
+    if (replacing) {
         ext4_dir d;
         std::memset(&d, 0, sizeof(d));
-
-        if (ext4_dir_open(&d, new_path.c_str()) == EOK) {
+        const bool over_folder = ext4_dir_open(&d, new_path.c_str()) == EOK;
+        if (over_folder)
             ext4_dir_close(&d);
-            return STATUS_OBJECT_NAME_COLLISION;
-        }
+        if (over_folder || (ctx && ctx->is_directory))
+            return STATUS_ACCESS_DENIED;
+    }
+
+    // lwext4 cannot replace. Put the old file aside instead of deleting it
+    // first, so its content survives if the rename fails half way.
+    std::string aside;
+    if (replacing) {
+        const std::string folder = new_path.substr(0, new_path.rfind('/') + 1);
+        for (int i = 0; aside.empty() ||
+                        ext4_inode_exist(aside.c_str(), EXT4_DE_UNKNOWN) == EOK; i++)
+            aside = folder + ".ext4windows-replaced-" + std::to_string(i);
+        if (ext4_frename(new_path.c_str(), aside.c_str()) != EOK)
+            return STATUS_UNSUCCESSFUL;
     }
 
     // No ext4 handles to close — we don't keep them open.
     int rc = ext4_frename(old_path.c_str(), new_path.c_str());
     dbg("Rename: ext4_frename rc=%d", rc);
-    if (rc != EOK)
+    if (rc != EOK) {
+        if (replacing)
+            ext4_frename(aside.c_str(), new_path.c_str());
         return STATUS_UNSUCCESSFUL;
+    }
+    if (replacing)
+        ext4_fremove(aside.c_str());
 
     // Update the stored path so future callbacks use the new name
     if (ctx)

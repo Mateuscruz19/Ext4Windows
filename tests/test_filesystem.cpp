@@ -439,7 +439,7 @@ TEST_CASE("files deleted while listing do not cut the list short", "[fs]")
 }
 
 // Many programs save by writing a temporary file and moving it over the old one
-TEST_CASE("BUG: a file can be moved over another one", "[fs][!shouldfail]")
+TEST_CASE("a file can be moved over another one", "[fs]")
 {
     TestImage image(L"replace.img");
     Drive d(image, false);
@@ -448,6 +448,17 @@ TEST_CASE("BUG: a file can be moved over another one", "[fs][!shouldfail]")
     REQUIRE(write_file(d / L"b.txt", "old"));
     CHECK(MoveFileExW((d / L"a.txt").c_str(), (d / L"b.txt").c_str(), MOVEFILE_REPLACE_EXISTING));
     CHECK(read_file(d / L"b.txt") == "new");
+    CHECK_FALSE(exists(d / L"a.txt"));
+    CHECK(list(d / L"").size() == 2);   // b.txt and lost+found: nothing left aside
+
+    // Without asking to replace, and with folders, it is refused
+    REQUIRE(write_file(d / L"c.txt", "c"));
+    REQUIRE(CreateDirectoryW((d / L"dir").c_str(), nullptr));
+    CHECK_FALSE(MoveFileExW((d / L"c.txt").c_str(), (d / L"b.txt").c_str(), 0));
+    CHECK_FALSE(MoveFileExW((d / L"c.txt").c_str(), (d / L"dir").c_str(), MOVEFILE_REPLACE_EXISTING));
+    CHECK_FALSE(MoveFileExW((d / L"dir").c_str(), (d / L"c.txt").c_str(), MOVEFILE_REPLACE_EXISTING));
+    CHECK(read_file(d / L"b.txt") == "new");
+    CHECK(read_file(d / L"c.txt") == "c");
 }
 
 TEST_CASE("creating a new file never erases one with the same name", "[fs]")
