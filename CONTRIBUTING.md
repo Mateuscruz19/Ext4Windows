@@ -11,7 +11,7 @@ Thanks for your interest in contributing! This project is actively developed and
 
 ## What Can I Work On?
 
-- Check the [Roadmap](README.md#roadmap) for planned features
+- See [what does not work yet](README.md#what-works-and-what-doesnt)
 - Look at [open issues](https://github.com/Mateuscruz19/Ext4Windows/issues) for bugs and feature requests
 - Improve test coverage (see `tests/` directory)
 - Fix typos or improve documentation
