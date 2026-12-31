@@ -867,6 +867,7 @@ VOID NTAPI Ext4FileSystem::OnClose(FSP_FILE_SYSTEM* FileSystem, PVOID FileContex
         return;
     }
     self->valid_contexts_.erase(ctx);
+    FspFileSystemDeleteDirectoryBuffer(&ctx->listing);
 
     dbg("Close: '%ls' is_dir=%d closed=%d",
         ctx->path.c_str(), (int)ctx->is_directory, (int)ctx->closed);
@@ -1007,10 +1008,17 @@ NTSTATUS NTAPI Ext4FileSystem::OnReadDirectory(FSP_FILE_SYSTEM* FileSystem,
     if (rc != EOK)
         return STATUS_UNSUCCESSFUL;
 
-    bool past_marker = (Marker == nullptr);
+    // Windows asks for a big folder in pieces and passes the last name it got
+    // as Marker. WinFsp keeps the sorted list and finds the next piece in it,
+    // even if that file was deleted in between. We fill it on the first call.
+    //
+    // Docs: https://winfsp.dev/doc/WinFsp-Tutorial/#directory-operations
+    NTSTATUS status = STATUS_SUCCESS;
+    const bool fill = FspFileSystemAcquireDirectoryBuffer(
+        &ctx->listing, Marker == nullptr, &status) != FALSE;
     const ext4_direntry* entry;
 
-    while ((entry = ext4_dir_entry_next(&d)) != nullptr) {
+    while (fill && (entry = ext4_dir_entry_next(&d)) != nullptr) {
         // Skip . and ..
         if (entry->name_length == 1 && entry->name[0] == '.')
             continue;
@@ -1024,13 +1032,6 @@ NTSTATUS NTAPI Ext4FileSystem::OnReadDirectory(FSP_FILE_SYSTEM* FileSystem,
 
         wchar_t wide_name[256] = {};
         MultiByteToWideChar(CP_UTF8, 0, name_buf, -1, wide_name, 256);
-
-        // Skip entries before the marker
-        if (!past_marker) {
-            if (wcscmp(wide_name, Marker) == 0)
-                past_marker = true;
-            continue;
-        }
 
         // Build full path for stat
         std::string entry_path = dir_path;
@@ -1056,16 +1057,18 @@ NTSTATUS NTAPI Ext4FileSystem::OnReadDirectory(FSP_FILE_SYSTEM* FileSystem,
         dir_info_buf.info.FileInfo = file_info;
         wcscpy_s(dir_info_buf.info.FileNameBuf, 256, wide_name);
 
-        if (!FspFileSystemAddDirInfo(&dir_info_buf.info, Buffer, Length,
-                                      PBytesTransferred))
+        if (!FspFileSystemFillDirectoryBuffer(&ctx->listing, &dir_info_buf.info,
+                                              &status))
             break;
     }
-
-    // Signal end of directory
-    FspFileSystemAddDirInfo(nullptr, Buffer, Length, PBytesTransferred);
-
+    if (fill)
+        FspFileSystemReleaseDirectoryBuffer(&ctx->listing);
     ext4_dir_close(&d);
 
+    if (!NT_SUCCESS(status))
+        return status;
+    FspFileSystemReadDirectoryBuffer(&ctx->listing, Marker, Buffer, Length,
+                                     PBytesTransferred);
     return STATUS_SUCCESS;
 }
 

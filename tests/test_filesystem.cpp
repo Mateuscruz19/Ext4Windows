@@ -398,7 +398,7 @@ TEST_CASE("a disk that needs Linux recovery only mounts read-only", "[fs]")
 
 // Windows reads a big folder in several calls. Every name must come back.
 // Whether names go missing depends on their length, so try several.
-TEST_CASE("BUG: a folder with many files is listed completely", "[fs][!shouldfail]")
+TEST_CASE("a folder with many files is listed completely", "[fs]")
 {
     const int count = 500;
     const int lengths[] = { 21, 41, 86 };
@@ -414,6 +414,28 @@ TEST_CASE("BUG: a folder with many files is listed completely", "[fs][!shouldfai
     REQUIRE(d.status == STATUS_SUCCESS);
     for (int length : lengths)
         CHECK(list(d / std::to_wstring(length)).size() == count);
+}
+
+// Like deleting a folder in Explorer: names disappear between two calls
+TEST_CASE("files deleted while listing do not cut the list short", "[fs]")
+{
+    const int count = 500;
+    TestImage image(L"shrinking.img", [&] {
+        for (int i = 1000; i < 1000 + count; i++)
+            img_write(("/img/" + std::to_string(i) + std::string(40, 'x')).c_str(), "x");
+    });
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    WIN32_FIND_DATAW found = {};
+    HANDLE search = FindFirstFileW((d / L"*").c_str(), &found);
+    REQUIRE(search != INVALID_HANDLE_VALUE);
+    int deleted = 0;
+    do {
+        if (found.cFileName[0] == L'1')
+            deleted += DeleteFileW((d / found.cFileName).c_str()) != FALSE;
+    } while (FindNextFileW(search, &found));
+    FindClose(search);
+    CHECK(deleted == count);
 }
 
 // Many programs save by writing a temporary file and moving it over the old one

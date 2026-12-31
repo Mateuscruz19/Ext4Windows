@@ -48,6 +48,7 @@ struct Ext4FileContext {
     bool closed;         // Set by OnCleanup+delete; OnClose just frees memory
     ext4_file file;      // Used for files
     ext4_dir dir;        // Used for directories
+    PVOID listing = nullptr;   // Names in this folder, kept by WinFsp between calls
 };
 
 class Ext4FileSystem {
