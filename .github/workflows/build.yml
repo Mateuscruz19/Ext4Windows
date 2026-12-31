@@ -34,11 +34,6 @@ jobs:
         working-directory: build/tests
         run: ctest --output-on-failure
 
-      - name: Install WinFsp with the app on a computer without it
-        timeout-minutes: 5
-        shell: pwsh
-        run: ./scripts/check_winfsp_setup.ps1 "$PWD/build"
-
       # A Debug build keeps every function separate, so each can be measured
       - name: Build for measuring
         run: |
@@ -47,3 +42,9 @@ jobs:
 
       - name: Check that every function has a test
         run: python scripts/check_tests.py build-debug
+
+      # Last: the app installs WinFsp without the files needed to build
+      - name: Install WinFsp with the app on a computer without it
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./scripts/check_winfsp_setup.ps1 "$PWD/build"
