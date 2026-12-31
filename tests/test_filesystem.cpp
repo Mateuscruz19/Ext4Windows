@@ -428,7 +428,7 @@ TEST_CASE("BUG: a file can be moved over another one", "[fs][!shouldfail]")
     CHECK(read_file(d / L"b.txt") == "new");
 }
 
-TEST_CASE("BUG: creating a new file never erases one with the same name", "[fs][!shouldfail]")
+TEST_CASE("creating a new file never erases one with the same name", "[fs]")
 {
     TestImage image(L"createnew.img");
     Drive d(image, false);
@@ -438,7 +438,7 @@ TEST_CASE("BUG: creating a new file never erases one with the same name", "[fs][
     CHECK(read_file(d / L"a.txt") == "precious");
 }
 
-TEST_CASE("BUG: creating a folder that exists is refused", "[fs][!shouldfail]")
+TEST_CASE("creating a folder that exists is refused", "[fs]")
 {
     TestImage image(L"mkdir.img");
     Drive d(image, false);

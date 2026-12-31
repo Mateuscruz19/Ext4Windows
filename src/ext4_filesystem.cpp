@@ -721,6 +721,11 @@ NTSTATUS NTAPI Ext4FileSystem::OnCreate(FSP_FILE_SYSTEM* FileSystem,
     bool is_directory = (CreateOptions & FILE_DIRECTORY_FILE) != 0;
     dbg("Create: '%s' is_dir=%d", path.c_str(), (int)is_directory);
 
+    // lwext4 would empty an existing file, and accept an existing folder.
+    // Windows calls OnOverwrite when replacing the file is what it wants.
+    if (ext4_inode_exist(path.c_str(), EXT4_DE_UNKNOWN) == EOK)
+        return STATUS_OBJECT_NAME_COLLISION;
+
     if (is_directory) {
         // Create directory on the ext4 filesystem
         int rc = ext4_dir_mk(path.c_str());
