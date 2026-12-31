@@ -36,6 +36,7 @@ TEST_CASE("JSON helpers read and write what the page sends", "[gui]")
     const std::wstring json = L"{\"command\":\"MOUNT Z RW C:\\\\a \\\"b\\\"\",\"id\":\"x\\n\\ty\",\"value\":true,\"off\":false}";
     CHECK(json_get_string(json, L"command") == L"MOUNT Z RW C:\\a \"b\"");
     CHECK(json_get_string(json, L"id") == L"x\n\ty");
+    CHECK(json_escape(L"a\x01") == L"a\\u0001");
     CHECK(json_get_string(json, L"missing").empty());
     CHECK(json_get_bool(json, L"value"));
     CHECK_FALSE(json_get_bool(json, L"off"));
@@ -86,6 +87,49 @@ TEST_CASE("settings are kept when the user's name has an accent", "[gui]")
     write_config_value("language", "3");
     CHECK(read_config_value("language") == "3");
     CHECK(text_of(sandbox.config()) == "language=3\n");
+}
+
+TEST_CASE("recent images: newest first, once each, and only a few", "[gui]")
+{
+    Sandbox sandbox(L" Jo\u00e3o");
+    CHECK(read_recent().empty());
+    const long long before = std::time(nullptr);
+    add_recent(L"C:\\a\u00e7\u00e3o.img");
+    add_recent(L"C:\\b|c.img");
+    add_recent(L"c:\\A\u00e7\u00e3o.IMG");   // the same file for Windows
+    auto images = read_recent();
+    REQUIRE(images.size() == 2);
+    CHECK(images[0].path == L"c:\\A\u00e7\u00e3o.IMG");
+    CHECK(images[1].path == L"C:\\b|c.img");
+    CHECK(images[0].time >= before);
+    for (int i = 0; i < 20; i++)
+        add_recent(L"C:\\" + std::to_wstring(i) + L".img");
+    images = read_recent();
+    REQUIRE(images.size() == MAX_RECENT);
+    CHECK(images[0].path == L"C:\\19.img");
+
+    std::ofstream(recent_file()) << "damaged\n5|\n7|C:\\ok.img\n";
+    images = read_recent();
+    REQUIRE(images.size() == 1);
+    CHECK(images[0].time == 7);
+}
+
+TEST_CASE("an image on a disk that is not connected is left out", "[gui]")
+{
+    CHECK(image_present(test_folder() + L"test_gui.exe"));
+    CHECK_FALSE(image_present(test_folder() + L"missing.img"));
+    CHECK_FALSE(image_present(std::wstring(1, free_drive_letter()) + L":\\a.img"));
+    CHECK(image_present(L"\\\\server\\folder\\a.img"));   // a network can be slow: do not ask
+}
+
+TEST_CASE("space of the mounted drives comes from Windows", "[gui]")
+{
+    CHECK(drive_details(L"OK No active mounts") == L"{}");
+    CHECK(drive_details(std::wstring(L"OK 1 mount(s) active\n") + free_drive_letter() + L": C:\\a.img (read-only)") == L"{}");
+    const std::wstring json = drive_details(L"OK 1 mount(s) active\nC: C:\\a.img (read-only)\n");
+    ULARGE_INTEGER total = {};
+    REQUIRE(GetDiskFreeSpaceExW(L"C:\\", nullptr, &total, nullptr));
+    CHECK(json.find(L"{\"C\":{\"total\":" + std::to_wstring(total.QuadPart) + L",\"free\":") == 0);
 }
 
 TEST_CASE("start on login is switched in the registry", "[gui]")
@@ -214,9 +258,8 @@ public:
             exit_code_ = gui_main();
         });
         thread_id_ = started.get();
-        // "free" is filled by the last message of the start
-        REQUIRE(wait_until([this] { return js("document.readyState + $('free').textContent") !=
-                                           "" && js("+$('free').textContent > 0") == "true"; }, 30));
+        // The letters come in the last message of the start
+        REQUIRE(wait_until([this] { return js("S.known && $('drv').options.length > 0") == "true"; }, 30));
         devtools(L"Profiler.enable", L"{}");
         devtools(L"Profiler.startPreciseCoverage", L"{\"callCount\":true}");
     }
@@ -339,15 +382,15 @@ TEST_CASE("the first start asks for the language and every language is complete"
     CHECK(window.js("$('lang-pick').hidden") == "false");
     window.js("document.querySelectorAll('#lang-pick button')[1].click()");
     CHECK(window.js("$('lang-pick').hidden") == "true");
-    CHECK(window.becomes("$('act-l').textContent", "Montar"));
+    CHECK(window.becomes("document.querySelector('#first h1').textContent", u8"Onde estão os seus arquivos do Linux?"));
     CHECK(wait_until([&] { return text_of(sandbox.config()) == "language=1\n"; }));
 
     // Nothing on screen may show the name of a missing translation
     const std::string missing = "Object.keys(T).filter(function(k){return T[k].length!==8||"
                                 "T[k].some(function(x){return !x})}).join()";
     CHECK(window.js(missing) == "");
-    CHECK(window.js("Array.from(document.querySelectorAll('[data-i],[data-i-html],[data-i-label]'))"
-                    ".map(function(e){return e.dataset.i||e.dataset.iHtml||e.dataset.iLabel})"
+    CHECK(window.js("Array.from(document.querySelectorAll('[data-i],[data-i-label]'))"
+                    ".map(function(e){return e.dataset.i||e.dataset.iLabel})"
                     ".filter(function(k){return !T[k]}).join()") == "");
     const char* codes[] = { "en", "pt-BR", "es", "de", "fr", "zh", "ja", "ru" };
     for (int i = 0; i < 8; i++) {
@@ -364,16 +407,16 @@ TEST_CASE("the window remembers the settings", "[gui][window]")
     set_autostart(true);
     Window window;
     CHECK(window.js("$('lang-pick').hidden") == "true");
-    CHECK(window.js("$('s-mode').value") == "RW");
-    CHECK(window.js("document.querySelector('input[name=mode]:checked').value") == "RW");
+    CHECK(window.js("$('s-rw').checked") == "true");
+    CHECK(window.js("$('rw').checked") == "true");
     CHECK(window.js("$('s-dbg').checked") == "true");
     CHECK(window.js("$('s-auto').checked") == "true");
     CHECK(window.js("$('ver').textContent") == "Version " EXT4W_VERSION);
 
-    window.js("($('s-mode').value='RO',$('s-mode').onchange())");
+    window.js("$('s-rw').click()");
     window.js("$('s-dbg').click()");
     window.js("$('s-auto').click()");
-    CHECK(window.js("document.querySelector('input[name=mode]:checked').value") == "RO");
+    CHECK(window.js("$('rw').checked") == "false");
     CHECK(wait_until([&] { return text_of(sandbox.config()) == "language=0\ndefault_mode=0\ndebug=0\n"; }));
     CHECK(wait_until([] { return autostart_value().empty(); }));
 }
@@ -391,17 +434,39 @@ TEST_CASE("pages change with clicks and with the keyboard", "[gui][window]")
     Sandbox sandbox;
     sandbox.write_config("language=0\n");
     Window window;
-    for (const std::string page : { "scan", "status", "settings", "about", "mount" }) {
+    for (const std::string page : { "settings", "about", "disks" }) {
         window.js("$('n-" + page + "').click()");
         CHECK(window.js("document.querySelector('.page.on').id") == "p-" + page);
         CHECK(window.js("document.querySelector('.nav [aria-current]').id") == "n-" + page);
-        CHECK(window.js("$('deck').hidden") == (page == "settings" || page == "about" ? "true" : "false"));
+        CHECK(window.js("$('deck').hidden") == (page == "disks" ? "false" : "true"));
     }
     for (const auto& [key, page] : std::vector<std::pair<std::string, std::string>>{
-             { "k", "scan" }, { "s", "status" }, { ",", "settings" }, { "m", "mount" } }) {
+             { ",", "settings" }, { "m", "disks" } }) {
         window.js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'" + key + "',ctrlKey:true}))");
         CHECK(window.js("document.querySelector('.page.on').id") == "p-" + page);
     }
+}
+
+// As if the user had picked it in the Windows dialog
+static void choose(Window& window, const std::wstring& path)
+{
+    window.js("pickFile(\"" + to_utf8(json_escape(path)) + "\")");
+}
+
+static std::string file_name(const std::wstring& path)
+{
+    return to_utf8(path.substr(path.rfind(L'\\') + 1));
+}
+
+// Mouse clicks at the middle of an element, the way Windows sends them
+static void press(Window& window, const std::string& element, int clicks)
+{
+    const std::string at = window.js("(function(r){return '\"x\":'+(r.x+r.width/2)+',\"y\":'+(r.y+r.height/2)})(" +
+                                     element + ".getBoundingClientRect())");
+    for (int i = 1; i <= clicks; i++)
+        for (const char* type : { "mousePressed", "mouseReleased" })
+            window.devtools(L"Input.dispatchMouseEvent", to_wide(std::string("{\"type\":\"") + type +
+                            "\"," + at + ",\"button\":\"left\",\"clickCount\":" + std::to_string(i) + "}"));
 }
 
 TEST_CASE("mount, open and unmount an image in the window", "[gui][window]")
@@ -414,43 +479,108 @@ TEST_CASE("mount, open and unmount an image in the window", "[gui][window]")
     const std::wstring root = std::wstring(1, letter) + L":\\";
     Window window;
 
-    CHECK(window.js("$('act').disabled") == "true");
-    CHECK(window.js("$('lcd-t').textContent") == window.js("tr('select_file')"));
-    // Quotes, as "Copy as path" in Explorer adds
-    const std::string path = to_utf8(json_escape(L"\"" + image.path + L"\""));
-    window.js("($('m-path').value=\"" + path + "\",$('m-path').oninput())");
-    CHECK(window.js("$('lcd-s').textContent") ==
-          to_utf8(image.path.substr(image.path.rfind(L'\\') + 1)));
+    CHECK(window.js("$('first').hidden") == "false");
+    CHECK(window.js("$('act').hidden") == "true");
+    CHECK(window.js("$('lcd-s').textContent") == "No disk mounted yet");
+    choose(window, image.path);
+    CHECK(window.js("$('first').hidden") == "true");
+    CHECK(window.js("$('files').children[0].getAttribute('aria-pressed')") == "true");
+    CHECK(window.js("$('lcd-s').textContent") == file_name(image.path));
     CHECK(window.js("$('lcd-d').textContent") == name + ":");
+    CHECK(window.js("$('lcd-t').textContent") == "Ready to mount");
     CHECK(window.js("$('act').disabled") == "false");
 
-    window.js("document.querySelector('input[name=mode][value=RW]').click()");
+    window.js("$('rw').click()");
+    CHECK(window.js("$('lcd-t').textContent") == "Mount with writing");
     CHECK(window.js("($('act').click(),$('act-w').hidden)") == "false");   // busy until the answer
-    CHECK(window.becomes("$('mc').textContent", "Active mounts: 1"));
-    CHECK(window.js("$('m-path').value") == "");
+    CHECK(window.becomes("S.mounts.length", "1"));
     CHECK(window.js("$('toast').className") == "toast show");
     CHECK(write_file(root + L"b.txt", "from the window's drive"));
     CHECK(window.becomes("Array.from($('drv').options).some(function(o){return o.value==='" + name + "'})",
                          "false"));
 
-    // The same image again: refused before asking the server
-    window.js("($('m-path').value=\"" + path + "\",$('m-path').oninput())");
-    CHECK(window.js("$('act').disabled") == "true");
-    CHECK(window.js("$('lcd-t').textContent") == window.js("tr('already')"));
+    // It moved to the mounted ones, with its name, its space and the writing mark
+    CHECK(window.js("$('files').children.length") == "0");
+    const std::string tile = "$('mounted').children[0]";
+    CHECK(window.js(tile + ".querySelector('.name b').textContent") == name + ":");
+    CHECK(window.js(tile + ".querySelector('.name span').textContent") == "TESTE");
+    CHECK(window.js(tile + ".querySelector('.tag').className") == "tag rw");
+    CHECK(window.js("/^[\\d.]+ MB free of \\d+ MB · /.test(" + tile + ".querySelector('small').textContent)") == "true");
+    CHECK(window.js(tile + ".querySelector('small').textContent").find(file_name(image.path)) != std::string::npos);
+    CHECK(window.js(tile + ".querySelector('.space i').offsetWidth > 0") == "true");
+    CHECK(window.js("$('act-l').textContent") == "Open");
 
-    window.js("$('lib').querySelector('button').click()");
-    CHECK(window.js("document.querySelector('.page.on').id") == "p-status");
-    CHECK(window.js("$('st-body').rows[0].cells[0].textContent") == name + ":");
-    CHECK(window.js("$('st-body').rows[0].cells[2].textContent") == window.js("tr('rw')"));
-    window.js("$('st-body').rows[0].click()");
-    CHECK(window.js("$('st-body').rows[0].className") == "on");
-    window.js("$('ctl-status').querySelector('button').click()");
-    CHECK(wait_until([&] { return sandbox.opened() .find(name + ":\\\n") != std::string::npos; }));
-
+    press(window, tile, 1);
+    CHECK(sandbox.opened().empty());
+    press(window, tile, 2);
+    CHECK(wait_until([&] { return sandbox.opened() == name + ":\\\n"; }));
+    CHECK(window.js("$('lcd-t').textContent") == "Opening in Explorer...");
+    CHECK(window.becomes("$('lcd-t').textContent", "Mounted"));
     window.js("$('act').click()");
-    CHECK(window.becomes("$('mc').textContent", "Active mounts: 0"));
+    CHECK(wait_until([&] { return sandbox.opened() == name + ":\\\n" + name + ":\\\n"; }));
+
+    window.js("$('btn-unmount').click()");
+    CHECK(window.becomes("S.mounts.length", "0"));
     CHECK_FALSE(exists(root));
-    CHECK(window.js("$('st-empty').hidden") == "false");
+    CHECK(window.js("$('g-mounted').hidden") == "true");
+    // Selected again, and writing is off again
+    CHECK(window.js("$('files').children[0].getAttribute('aria-pressed')") == "true");
+    press(window, "$('files').children[0]", 2);
+    CHECK(window.js("$('rw').checked") == "false");
+    CHECK(window.js("S.busy + S.mounts.length") == "0");   // a double click does not mount
+}
+
+TEST_CASE("recent images stay after the window closes and can be cleared", "[gui][window]")
+{
+    Sandbox sandbox;
+    sandbox.write_config("language=0\n");
+    TestImage image(L"recent.img");
+    add_recent(image.path);
+    add_recent(L"C:\\missing\\gone.img");
+    Window window;
+    CHECK(window.js("$('files').children.length") == "1");
+    const std::string info = window.js("$('files').children[0].querySelector('small').textContent");
+    CHECK(info == to_utf8(image.path.substr(0, image.path.rfind(L'\\'))) + u8" · today");
+    CHECK(window.js("when(Date.now()/1000-864e2)") == "yesterday");
+    CHECK(window.js("when(new Date(2020,11,12,12).getTime()/1000)") == "December 12, 2020");
+    CHECK(window.js("$('recent-n').textContent") == "1 in the list");
+
+    window.js("$('btn-clear').click()");
+    CHECK(window.becomes("S.recent.length", "0"));
+    CHECK(window.js("$('btn-clear').disabled") == "true");
+    CHECK_FALSE(std::filesystem::exists(recent_file()));
+}
+
+TEST_CASE("mounting puts the image at the top of the recent ones", "[gui][window]")
+{
+    Sandbox sandbox;
+    sandbox.write_config("language=0\n");
+    TestImage image(L"top.img");
+    add_recent(image.path);
+    add_recent(test_folder() + L"test_gui.exe");
+    Window window;
+    press(window, "$('files').children[1]", 1);
+    window.js("$('act').click()");
+    CHECK(window.becomes("S.mounts.length", "1"));
+    CHECK(wait_until([&] { return read_recent()[0].path == image.path; }));
+    CHECK(window.js(".5+S.mounts[0].rw") == "0.5");   // read-only
+    CHECK(window.js("$('mounted').querySelector('.tag').textContent") == "Read-only");
+}
+
+TEST_CASE("the space bar turns red only when the disk is almost full", "[gui][window]")
+{
+    Sandbox sandbox;
+    sandbox.write_config("language=0\n");
+    Window window;
+    auto bar = [&](const std::string& free, const std::string& rw) {
+        window.js("(S.mounts=[{d:'Q',path:'C:/a.img',rw:" + rw + ",total:1000,free:" + free + ",label:''}],lists())");
+        return window.js("$('mounted').querySelector('.space').className + '|' + $('mounted').querySelector('small').textContent");
+    };
+    CHECK(bar("500", "true") == "space|500 B free of 1,000 B");
+    CHECK(bar("101", "false") == "space|101 B free of 1,000 B");
+    CHECK(bar("60", "false") == u8"space full|60 B free of 1,000 B · almost full");
+    CHECK(window.js("size(1536)") == "1.5 KB");
+    CHECK(window.js("size(255013683200)") == "238 GB");
 }
 
 TEST_CASE("the window shows the server's error", "[gui][window]")
@@ -458,11 +588,11 @@ TEST_CASE("the window shows the server's error", "[gui][window]")
     Sandbox sandbox;
     sandbox.write_config("language=0\n");
     Window window;
-    window.js("($('m-path').value='C:\\\\missing\\\\a.img',$('m-path').oninput())");
+    choose(window, L"C:\\missing\\a.img");
     window.js("$('act').click()");
     CHECK(window.becomes("$('toast').className", "toast show err"));
     CHECK(window.js("$('toast').textContent").find("File not found") == 0);
-    CHECK(window.js("S.busy") == "false");
+    CHECK(window.js("S.busy") == "");
 }
 
 // A path has no spaces where the line could break
@@ -480,21 +610,32 @@ TEST_CASE("find and mount a partition in the window", "[gui][window]")
     Sandbox sandbox;
     sandbox.write_config("language=0\n");
     TestImage one(L"w1.img"), two(L"w2.img");
+    const char name[16] = "Caf\xC3\xA9 | casa";
+    const char none[16] = {};
+    one.poke(1024 + 0x78, name, sizeof(name));
+    two.poke(1024 + 0x78, none, sizeof(none));
     Setting partitions(L"EXT4W_TEST_PARTITIONS", one.path + L";" + two.path);
     const std::wstring root = std::wstring(1, free_drive_letter()) + L":\\";
     Window window;
-    window.js("$('n-scan').click()");
-    window.js("$('btn-scan').click()");
-    CHECK(window.becomes("$('sc-body').rows.length", "2"));
-    CHECK(window.js("$('sc-body').rows[1].cells[1].textContent") == "32.00 MB");
-    CHECK(window.js("$('btn-scan').disabled") == "false");
-    window.js("$('sc-body').rows[1].click()");
-    CHECK(window.js("S.part") == "1");
+    CHECK(window.js("document.querySelector('#first .scan').textContent") == "Find disks");
+    window.js("document.querySelector('#first .scan').click()");
+    CHECK(window.becomes("$('parts').children.length", "2"));
+    CHECK(window.js("$('btn-scan').disabled + $('btn-scan').textContent") == "falseSearch again");
+    // The name given in Linux, or the place when there is none
+    CHECK(window.js("$('parts').children[0].querySelector('.name').textContent") == u8"Café | casa");
+    CHECK(window.js("$('parts').children[0].querySelector('small').textContent") == file_name(one.path) + u8" · 32 MB");
+    CHECK(window.js("$('parts').children[1].querySelector('.name').textContent") == file_name(two.path));
+    CHECK(window.js("$('parts').children[1].querySelector('small').textContent") == "32 MB");
+
+    press(window, "$('parts').children[1]", 1);
+    CHECK(window.js("$('parts').children[1].getAttribute('aria-pressed')") == "true");
     window.js("$('act').click()");
-    CHECK(window.becomes("$('mc').textContent", "Active mounts: 1"));
+    CHECK(window.becomes("S.mounts.length", "1"));
     CHECK(exists(root));
-    CHECK(window.js("$('sc-body').rows[1].cells[2].textContent").find(window.js("tr('mounted_on')")) == 0);
-    CHECK(window.js("label('\\\\\\\\?\\\\GLOBALROOT\\\\Device\\\\Harddisk0\\\\Partition3')") ==
+    CHECK(window.js("$('parts').children.length") == "1");
+    CHECK(window.js("$('mounted').querySelector('.name span').textContent") == file_name(two.path));
+    CHECK(read_recent().empty());   // a partition is not an image
+    CHECK(window.js("place('\\\\\\\\?\\\\GLOBALROOT\\\\Device\\\\Harddisk0\\\\Partition3')") ==
           "Disk 0, Partition 3");
 }
 
@@ -506,15 +647,15 @@ TEST_CASE("the first partition found can be mounted", "[gui][window]")
     Setting partitions(L"EXT4W_TEST_PARTITIONS", image.path);
     const std::wstring root = std::wstring(1, free_drive_letter()) + L":\\";
     Window window;
-    window.js("$('n-scan').click()");
     window.js("$('btn-scan').click()");
-    CHECK(window.becomes("$('sc-body').rows.length", "1"));
+    CHECK(window.becomes("$('parts').children.length", "1"));
     window.js("$('act').click()");
-    CHECK(window.becomes("$('mc').textContent", "Active mounts: 1", 3));
+    CHECK(window.becomes("S.mounts.length", "1", 3));
     CHECK(exists(root));
+    CHECK(window.js("$('parts-note').textContent") == "All of them are mounted.");
 }
 
-TEST_CASE("the scan page copes with nothing found and with a refusal", "[gui][window]")
+TEST_CASE("the search copes with nothing found and with a refusal", "[gui][window]")
 {
     Sandbox sandbox;
     sandbox.write_config("language=0\n");
@@ -522,14 +663,25 @@ TEST_CASE("the scan page copes with nothing found and with a refusal", "[gui][wi
     Setting partitions(L"EXT4W_TEST_PARTITIONS", image.path);
     Window window;
     {
+        // Refusing is not the same as having no disks
         Setting deny(L"EXT4W_TEST_DENY_ADMIN", L"1");
         window.js("doScan()");
-        CHECK(window.becomes("S.parts && S.parts.length", "0"));
-        CHECK(window.js("$('sc-empty').innerHTML") == window.js("tr('no_partitions')"));
+        CHECK(window.becomes("$('toast').textContent", window.js("T.scan_no[0]")));
+        CHECK(window.js("S.parts") == "null");
+        CHECK(window.js("$('first').hidden + ' ' + $('btn-scan').disabled") == "false false");
     }
+    window.js("showScan([],30)");
+    CHECK(window.js("$('toast').textContent") == "Could not search the disks. Windows error: 30");
     Setting admin(L"EXT4W_TEST_ADMIN", L"1");   // no second program
+    {
+        Setting other(L"EXT4W_TEST_PARTITIONS", L"C:\\missing.img");
+        window.js("doScan()");
+        CHECK(window.becomes("S.parts && S.parts.length", "0"));
+        CHECK(window.js("$('parts-note').textContent") == window.js("tr('no_partitions')"));
+    }
+    SetEnvironmentVariableW(L"EXT4W_TEST_PARTITIONS", image.path.c_str());
     window.js("doScan()");
-    CHECK(window.becomes("$('sc-body').rows.length", "1"));
+    CHECK(window.becomes("$('parts').children.length", "1"));
     CHECK(window.js("S.parts[0].path") == to_utf8(L"\\\\?\\" + image.path));
 }
 
@@ -538,13 +690,16 @@ TEST_CASE("file names are shown as text, never run as HTML", "[gui][window]")
     Sandbox sandbox;
     sandbox.write_config("language=0\n");
     Window window;
-    window.js("(S.mounts=[{d:'Q',s:'C:/<img src=x onerror=hacked=1>.img',m:'RO'}],lists())");
-    CHECK(window.js("document.querySelectorAll('#lib img,#st-body img').length") == "0");
+    const std::string evil = "<img src=x onerror=hacked=1>";
+    window.js("(S.mounts=[{d:'Q',path:'C:/" + evil + ".img',total:9,free:1,label:'" + evil + "'}],"
+              "S.parts=[{path:'C:/p',label:'" + evil + "',size:1}],S.recent=[{path:'C:/" + evil + "/b',time:1}],lists())");
+    CHECK(window.js("document.querySelectorAll('.tile').length") == "3");
+    CHECK(window.js("document.querySelectorAll('.tile img').length") == "0");
     CHECK(window.js("typeof hacked") == "undefined");
     CHECK(window.js("esc('<b>&')") == "&lt;b&gt;&amp;");
 }
 
-TEST_CASE("a file dropped on the window fills in its path", "[gui][window]")
+TEST_CASE("a file dropped on the window is selected", "[gui][window]")
 {
     Sandbox sandbox;
     sandbox.write_config("language=0\n");
@@ -557,16 +712,16 @@ TEST_CASE("a file dropped on the window fills in its path", "[gui][window]")
     window.devtools(L"Input.dispatchDragEvent", L"{\"type\":\"dragOver\"," + data);
     CHECK(window.js("document.body.classList.contains('over')") == "true");
     window.devtools(L"Input.dispatchDragEvent", L"{\"type\":\"drop\"," + data);
-    CHECK(window.becomes("$('m-path').value.split('\\\\').pop()",
-                         to_utf8(image.path.substr(image.path.rfind(L'\\') + 1))));
-    CHECK(window.js("document.querySelector('.page.on').id") == "p-mount");
+    CHECK(window.becomes("$('lcd-s').textContent", file_name(image.path)));
+    CHECK(window.js("document.querySelector('.page.on').id") == "p-disks");
+    CHECK(read_recent().at(0).path == image.path);
     CHECK(window.js("document.body.classList.contains('over')") == "false");
 }
 
 // Clicks Browse and answers the Windows dialog with that path
 static void browse(Window& window, const std::wstring& path)
 {
-    window.js("setTimeout(function(){document.querySelector('[data-i=browse]').click()},50)");
+    window.js("setTimeout(function(){$('btn-open').click()},50)");
     HWND dialog = nullptr, edit = nullptr;
     REQUIRE(wait_until([&] {
         dialog = GetWindow(g_hwnd, GW_ENABLEDPOPUP);
@@ -576,8 +731,7 @@ static void browse(Window& window, const std::wstring& path)
     Sleep(300);
     SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(path.c_str()));
     PostMessageW(dialog, WM_COMMAND, IDOK, 0);
-    CHECK(window.becomes("$('m-path').value.split('\\\\').pop()",
-                         to_utf8(path.substr(path.rfind(L'\\') + 1))));
+    CHECK(window.becomes("$('lcd-s').textContent", file_name(path)));
 }
 
 class KeepFolder {
@@ -666,9 +820,9 @@ TEST_CASE("links and logs open outside the window", "[gui][window]")
     sandbox.write_config("language=0\n");
     std::ofstream(sandbox.folder / L"ext4windows_server.log") << "log";
     Window window;
-    window.js("document.querySelector('#p-about button').click()");
-    CHECK(wait_until([&] { return sandbox.opened().find("https://github.com/Mateuscruz19/Ext4Windows\n") !=
-                                  std::string::npos; }));
+    window.js("document.querySelectorAll('#p-about button').forEach(function(b){b.click()})");
+    CHECK(wait_until([&] { return sandbox.opened() == "https://github.com/Mateuscruz19/Ext4Windows\n"
+                                                      "https://github.com/Mateuscruz19/Ext4Windows/issues\n"; }));
     window.js("document.querySelector('[data-i=view_logs]').click()");
     CHECK(wait_until([&] { return sandbox.opened().find("ext4windows_server.log\n") != std::string::npos; }));
 }
@@ -724,8 +878,8 @@ TEST_CASE("the window restarts a server that stopped", "[gui][window]")
     sandbox.write_config("language=0\n");
     Window window;
     REQUIRE(ext4w(L"quit").code == 0);
-    CHECK(window.becomes("$('bar').classList.contains('off')", "true"));
-    CHECK(window.becomes("$('bar').classList.contains('off')", "false"));
+    CHECK(window.becomes("$('lcd-t').textContent", "Reconnecting..."));
+    CHECK(window.becomes("$('lcd-t').textContent", "Ready"));
     CHECK(is_server_running());
 }
 
@@ -761,11 +915,12 @@ TEST_CASE("the window installs WinFsp when it is missing", "[gui][window]")
     CHECK(window.js("$('need').hidden") == "false");
     CHECK(window.js("$('btn-winfsp').textContent") == "Instalar");
 
+    CHECK(window.js("$('wf').textContent") == u8"Falta ou é antigo");
+    CHECK(window.js("$('btn-repair').textContent") == "Instalar");
+
     // Mounting without it shows the notice, not a message that goes away
-    std::string path = ext4windows::wide_to_utf8(image.path.c_str());
-    for (size_t i = 0; (i = path.find('\\', i)) != std::string::npos; i += 2)
-        path.insert(i, 1, '\\');
-    window.js("($('need').hidden=true,$('m-path').value=\"" + path + "\",deck(),act())");
+    choose(window, image.path);
+    window.js("($('need').hidden=true,act())");
     CHECK(window.becomes("$('need').hidden", "false"));
     CHECK(window.js("$('toast').classList.contains('show')") == "false");
 
@@ -774,8 +929,11 @@ TEST_CASE("the window installs WinFsp when it is missing", "[gui][window]")
     CHECK(window.becomes("$('need').hidden", "true"));
     CHECK(window.js("$('toast').textContent") == window.js("T.winfsp_ok[1]"));
     CHECK(window.js("$('btn-winfsp').disabled") == "false");
+    CHECK(window.js("$('wf').textContent + $('btn-repair').textContent") == "FuncionandoReparar");
     window.js("act()");
     CHECK(window.becomes("S.mounts.length", "1"));
+    // Repairing now would take the drive away
+    CHECK(window.js("$('btn-repair').disabled") == "true");
 }
 
 TEST_CASE("the window says when WinFsp could not be installed", "[gui][window]")

@@ -196,6 +196,12 @@ TEST_CASE("an ext4 partition is recognised by its magic number", "[scan]")
 {
     TestImage image(L"bd4.img");
     CHECK(check_ext4_superblock(image.path.c_str()));
+    std::wstring label;
+    CHECK(check_ext4_superblock(image.path.c_str(), &label));
+    CHECK(label == L"TESTE");
+    image.poke(1024 + 0x78, "0123456789\xC3\xA9\nxyz", 16);   // all 16 bytes, no zero at the end
+    CHECK(check_ext4_superblock(image.path.c_str(), &label));
+    CHECK(label == L"0123456789\u00e9 xyz");
     const char zero[2] = {};
     image.poke(1024 + 56, zero, sizeof(zero));   // s_magic
     CHECK_FALSE(check_ext4_superblock(image.path.c_str()));

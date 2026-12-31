@@ -53,7 +53,7 @@ using ext4windows::guid_equal;
 
 // Try to read the ext4 superblock from a partition and check the magic number.
 // The superblock is at byte offset 1024 from the start of the partition.
-bool check_ext4_superblock(const wchar_t* device_path)
+bool check_ext4_superblock(const wchar_t* device_path, std::wstring* label)
 {
     HANDLE h = CreateFileW(device_path, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -93,6 +93,18 @@ bool check_ext4_superblock(const wchar_t* device_path)
     dbg("  check_ext4_superblock: magic=0x%04X (expected 0x%04X)",
         magic, EXT4_SUPER_MAGIC);
 
+    if (magic == EXT4_SUPER_MAGIC && label) {
+        // The name is at offset 0x78: up to 16 bytes of UTF-8, and the zero at
+        // the end is missing when it uses all of them.
+        // Docs: https://www.kernel.org/doc/html/latest/filesystems/ext4/super.html
+        const char* name = reinterpret_cast<const char*>(&buf[1024 + 0x78]);
+        wchar_t wide[17] = {};
+        MultiByteToWideChar(CP_UTF8, 0, name, static_cast<int>(strnlen(name, 16)), wide, 16);
+        *label = wide;
+        for (wchar_t& c : *label)
+            if (c < L' ')   // a line break would split the list of partitions
+                c = L' ';
+    }
     return magic == EXT4_SUPER_MAGIC;
 }
 
@@ -207,7 +219,7 @@ std::vector<PartitionInfo> scan_ext4_partitions()
             info.size_bytes = 32ull * 1024 * 1024;
             info.display_name = L"Disk 0, Partition " + std::to_wstring(info.partition_number) +
                                 L" (" + format_size(info.size_bytes) + L")";
-            if (check_ext4_superblock(info.device_path.c_str()))
+            if (check_ext4_superblock(info.device_path.c_str(), &info.label))
                 results.push_back(info);
             start = end + 1;
         }
@@ -229,9 +241,9 @@ std::vector<PartitionInfo> scan_ext4_partitions()
         dbg("  Partition style=%d, count=%lu",
             (int)layout->PartitionStyle, layout->PartitionCount);
 
-        for (const PartitionInfo& info : find_linux_partitions(*layout, disk)) {
+        for (PartitionInfo& info : find_linux_partitions(*layout, disk)) {
             // The type only says "Linux". Check that it really holds ext4.
-            if (!check_ext4_superblock(info.device_path.c_str())) {
+            if (!check_ext4_superblock(info.device_path.c_str(), &info.label)) {
                 dbg("  Partition %d: no ext4 superblock, skipping", info.partition_number);
                 continue;
             }
@@ -272,7 +284,8 @@ DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results)
     }
     wchar_t line[512];
     while (fgetws(line, 512, f)) {
-        // device path|display name|size|disk|partition
+        // device path|display name|size|disk|partition|label
+        // The label is last because it may have a '|' of its own
         wchar_t* ctx = nullptr;
         wchar_t* dev = wcstok(line, L"|\n", &ctx);
         wchar_t* name = wcstok(nullptr, L"|\n", &ctx);
@@ -287,6 +300,8 @@ DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results)
         info.size_bytes = _wcstoui64(size, nullptr, 10);
         info.disk_number = _wtoi(disk);
         info.partition_number = _wtoi(number);
+        if (wchar_t* label = wcstok(nullptr, L"\n", &ctx))
+            info.label = label;
         results.push_back(info);
     }
     fclose(f);

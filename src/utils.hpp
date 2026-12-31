@@ -29,6 +29,9 @@
 
 namespace ext4windows {
 
+// Name Windows shows for a file system that has none
+inline constexpr wchar_t NO_LABEL[] = L"Ext4 Volume";
+
 // --- Drive Letter Validation ---
 // Returns true if c is a valid drive letter (A-Z or a-z).
 inline bool is_valid_drive_letter(char c)

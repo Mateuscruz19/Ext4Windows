@@ -42,6 +42,7 @@
 #include "../partition_scanner.hpp" // scan_ext4_partitions
 #include "../platform.hpp"         // Administrator, opening programs
 #include "../winfsp_setup.hpp"     // the driver that creates the drives
+#include "../utils.hpp"            // NO_LABEL
 
 // Windows headers
 #include <windows.h>
@@ -63,6 +64,7 @@
 #include <windowsx.h>  // GET_X_LPARAM / GET_Y_LPARAM
 #pragma comment(lib, "dwmapi.lib")
 
+#include <ctime>
 #include <string>
 #include <thread>
 #include <vector>
@@ -301,7 +303,14 @@ static std::wstring json_escape(const std::wstring& s)
             case L'\n': out += L"\\n";  break;
             case L'\r': out += L"\\r";  break;
             case L'\t': out += L"\\t";  break;
-            default:    out += c;       break;
+            default:
+                if (c < L' ') {   // JSON allows no other control character
+                    wchar_t code[8];
+                    swprintf(code, 8, L"\\u%04x", c);
+                    out += code;
+                } else {
+                    out += c;
+                }
         }
     }
     return out;
@@ -372,6 +381,112 @@ static LRESULT hit_test_frame(HWND hwnd, LPARAM lParam)
     if (left) return HTLEFT;
     if (right) return HTRIGHT;
     return top ? HTTOP : HTBOTTOM;
+}
+
+// ─── Recent images ───────────────────────────────────────────────────
+// The images opened in the window, newest first. They are kept next to
+// config.ini, in recent.txt, one per line: <seconds since 1970>|<path>
+
+struct RecentImage {
+    long long time;
+    std::wstring path;
+};
+
+static const size_t MAX_RECENT = 8;
+
+static std::filesystem::path recent_file()
+{
+    return std::filesystem::path(get_config_path()).replace_filename(L"recent.txt");
+}
+
+static std::vector<RecentImage> read_recent()
+{
+    std::vector<RecentImage> images;
+    std::ifstream f(recent_file());
+    std::string line;
+    while (std::getline(f, line) && images.size() < MAX_RECENT) {
+        const size_t bar = line.find('|');
+        if (bar != std::string::npos && bar + 1 < line.size())
+            images.push_back({ std::atoll(line.c_str()), to_wide(line.substr(bar + 1)) });
+    }
+    return images;
+}
+
+// Put this image first. Windows ignores upper and lower case in paths.
+static void add_recent(const std::wstring& path)
+{
+    std::vector<RecentImage> images = read_recent();
+    for (size_t i = 0; i < images.size(); i++) {
+        if (_wcsicmp(images[i].path.c_str(), path.c_str()) == 0) {
+            images.erase(images.begin() + i);
+            break;
+        }
+    }
+    images.insert(images.begin(), { static_cast<long long>(std::time(nullptr)), path });
+    if (images.size() > MAX_RECENT)
+        images.resize(MAX_RECENT);
+
+    std::ofstream f(recent_file());
+    for (const RecentImage& image : images)
+        f << image.time << '|' << to_utf8(image.path) << "\n";
+}
+
+// Is the image there now? It may be on a disk that is not connected. Asking a
+// network folder can take long, so those are always shown.
+static bool image_present(const std::wstring& path)
+{
+    if (path.substr(0, 2) == L"\\\\" || GetDriveTypeW(path.substr(0, 3).c_str()) == DRIVE_REMOTE)
+        return true;
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+static void post_recent()
+{
+    std::wstring json;
+    for (const RecentImage& image : read_recent()) {
+        if (!image_present(image.path))
+            continue;
+        json += (json.empty() ? L"" : L",");
+        json += L"{\"path\":\"" + json_escape(image.path) + L"\",\"time\":" +
+                std::to_wstring(image.time) + L"}";
+    }
+    post_to_js(L"{\"type\":\"recent\",\"files\":[" + json + L"]}");
+}
+
+// The user picked an image, in the dialog or by dropping it on the window
+static void image_chosen(const std::wstring& path)
+{
+    add_recent(path);
+    post_to_js(L"{\"type\":\"file_selected\",\"path\":\"" + json_escape(path) + L"\"}");
+}
+
+// ─── Space and name of the mounted drives ────────────────────────────
+// Takes the server's answer to STATUS, with lines like "Z: C:\a.img (read-only)",
+// and asks Windows about each of those drives. Returns a JSON object:
+//   {"Z":{"total":1000,"free":400,"label":"Backup"}}
+//
+// Docs: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/
+//   nf-fileapi-getdiskfreespaceexw
+static std::wstring drive_details(const std::wstring& status)
+{
+    std::wstring json;
+    for (size_t at = status.find(L'\n'); at != std::wstring::npos; at = status.find(L'\n', at + 1)) {
+        if (at + 2 >= status.size() || status[at + 2] != L':')
+            continue;
+        const std::wstring letter(1, status[at + 1]), root = letter + L":\\";
+        ULARGE_INTEGER total = {}, free = {};
+        wchar_t label[MAX_PATH + 1] = {};
+        if (!GetDiskFreeSpaceExW(root.c_str(), nullptr, &total, &free))
+            continue;
+        GetVolumeInformationW(root.c_str(), label, MAX_PATH + 1, nullptr, nullptr, nullptr, nullptr, 0);
+        if (wcscmp(label, NO_LABEL) == 0)
+            label[0] = 0;
+        json += (json.empty() ? L"" : L",");
+        json += L"\"" + letter + L"\":{\"total\":" + std::to_wstring(total.QuadPart) +
+                L",\"free\":" + std::to_wstring(free.QuadPart) +
+                L",\"label\":\"" + json_escape(label) + L"\"}";
+    }
+    return L"{" + json + L"}";
 }
 
 // ─── Get available drive letters ─────────────────────────────────────
@@ -465,8 +580,16 @@ static void OnWebMessageReceived(const std::wstring& message)
 
         // Send response back to JS with the request ID
         std::wstring json = L"{\"id\":\"" + json_escape(id) +
-                            L"\",\"response\":\"" + json_escape(wresp) + L"\"}";
-        post_to_js(json);
+                            L"\",\"response\":\"" + json_escape(wresp) + L"\"";
+        if (cmd == L"STATUS")
+            json += L",\"drives\":" + drive_details(wresp);
+        post_to_js(json + L"}");
+
+        // "MOUNT X RW <path>": an image that worked goes to the top of the list
+        if (cmd.substr(0, 6) == L"MOUNT " && cmd.size() > 11 && response.substr(0, 2) == "OK") {
+            add_recent(cmd.substr(11));
+            post_recent();
+        }
         return;
     }
 
@@ -515,24 +638,30 @@ static void OnWebMessageReceived(const std::wstring& message)
         // folder, and Windows cannot eject the disk it is on
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
-        if (GetOpenFileNameW(&ofn)) {
-            std::wstring json = L"{\"type\":\"file_selected\",\"path\":\"" +
-                                json_escape(file) + L"\"}";
-            post_to_js(json);
-        }
+        if (GetOpenFileNameW(&ofn))
+            image_chosen(file);
+        return;
+    }
+
+    // ── Forget the recent images ──
+    if (cmd == L"GUI_CLEAR_RECENT") {
+        DeleteFileW(recent_file().c_str());
+        post_recent();
         return;
     }
 
     // ── Scan for partitions ──
     if (cmd == L"GUI_SCAN") {
         std::vector<PartitionInfo> partitions;
-        scan_ext4_partitions_as_admin(partitions);   // empty when the user refuses
+        const DWORD error = scan_ext4_partitions_as_admin(partitions);
 
-        std::wstring json = L"{\"type\":\"scan_results\",\"partitions\":[";
+        std::wstring json = L"{\"type\":\"scan_results\",\"error\":" + std::to_wstring(error) +
+                            L",\"partitions\":[";
         for (size_t i = 0; i < partitions.size(); i++) {
             if (i > 0) json += L",";
             json += L"{\"path\":\"" + json_escape(partitions[i].device_path) +
-                    L"\",\"name\":\"" + json_escape(partitions[i].display_name) + L"\"}";
+                    L"\",\"label\":\"" + json_escape(partitions[i].label) +
+                    L"\",\"size\":" + std::to_wstring(partitions[i].size_bytes) + L"}";
         }
         json += L"]}";
         post_to_js(json);
@@ -673,8 +802,7 @@ static void OnFileDropped(ICoreWebView2WebMessageReceivedEventArgs* args)
 
     LPWSTR path = nullptr;
     if (SUCCEEDED(file->get_Path(&path)) && path) {
-        post_to_js(L"{\"type\":\"file_selected\",\"path\":\"" +
-                   json_escape(path) + L"\"}");
+        image_chosen(path);
         CoTaskMemFree(path);
     }
 }
@@ -807,6 +935,7 @@ static void InitWebView(HWND hwnd)
                                        ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT
                                     {
                                         // Send version, drive letters, and config
+                                        post_recent();
                                         auto drives = get_free_drives();
                                         std::wstring json = L"{\"type\":\"init\"";
 

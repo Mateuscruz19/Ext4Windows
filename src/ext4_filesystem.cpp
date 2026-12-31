@@ -483,7 +483,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnGetVolumeInfo(FSP_FILE_SYSTEM* FileSystem,
         // Convert UTF-8 volume name to wide string for Windows
         MultiByteToWideChar(CP_UTF8, 0, label, -1, wlabel, 64);
     } else {
-        wcscpy_s(wlabel, L"Ext4 Volume");
+        wcscpy_s(wlabel, ext4windows::NO_LABEL);
     }
 
     dbg("GetVolumeInfo: label='%s' total=%llu free=%llu",

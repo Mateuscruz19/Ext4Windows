@@ -219,7 +219,11 @@ public:
     }
     Sandbox(const Sandbox&) = delete;
 
-    std::string opened() const { return text_of(folder / L"opened.txt"); }
+    std::string opened() const
+    {
+        const std::string text = text_of(folder / L"opened.txt");
+        return text.substr(0, 3) == "\xEF\xBB\xBF" ? text.substr(3) : text;   // UTF-8 mark
+    }
     std::filesystem::path config() const { return folder / L"Ext4Windows" / L"config.ini"; }
     void write_config(const std::string& text) const
     {

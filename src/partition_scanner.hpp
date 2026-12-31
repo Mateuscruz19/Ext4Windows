@@ -29,6 +29,7 @@ struct PartitionInfo {
     uint64_t size_bytes;        // Partition size in bytes
     int disk_number;            // Physical disk number (0, 1, ...)
     int partition_number;       // Partition number within the disk (1, 2, ...)
+    std::wstring label;         // Name given in Linux, e.g. L"Ubuntu". Often empty.
 };
 
 // Scan all physical disks and return partitions that look like they could
@@ -40,8 +41,9 @@ std::vector<PartitionInfo> scan_ext4_partitions();
 // the prompt, or another Windows error code.
 DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results);
 
-// True when the disk, partition or image at this path has the ext4 magic number
-bool check_ext4_superblock(const wchar_t* device_path);
+// True when the disk, partition or image at this path has the ext4 magic number.
+// `label`, when given, receives the name of the file system.
+bool check_ext4_superblock(const wchar_t* device_path, std::wstring* label = nullptr);
 
 // Linux partitions in the partition table of one disk (MBR or GPT). They may
 // hold something other than ext4.

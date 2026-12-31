@@ -359,12 +359,13 @@ static int do_scan_save(const wchar_t* output_path)
         return 1;
 
     for (auto& p : partitions) {
-        fwprintf(f, L"%s|%s|%llu|%d|%d\n",
+        fwprintf(f, L"%s|%s|%llu|%d|%d|%s\n",
                  p.device_path.c_str(),
                  p.display_name.c_str(),
                  p.size_bytes,
                  p.disk_number,
-                 p.partition_number);
+                 p.partition_number,
+                 p.label.c_str());
     }
 
     fclose(f);
