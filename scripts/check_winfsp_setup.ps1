@@ -6,6 +6,7 @@ param([Parameter(Mandatory)] [string] $Build)
 
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'This removes WinFsp. It only runs on GitHub.' }
+$Build = (Resolve-Path $Build).Path   # msiexec refuses forward slashes
 
 $app = Join-Path (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'one-file')) 'ext4w.exe'
 Copy-Item "$Build/ext4w.exe" $app   # nothing else in that folder
