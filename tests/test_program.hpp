@@ -175,13 +175,22 @@ inline const std::filesystem::path& real_temp()
     return path;
 }
 
+// The browser inside the window closes after the program, which takes several
+// seconds on a busy computer
 inline bool remove_folder(const std::filesystem::path& folder)
 {
-    return wait_until([&] {
-        std::error_code error;
-        std::filesystem::remove_all(folder, error);
-        return !error;
-    }, 5);
+    std::error_code error;
+    if (wait_until([&] {
+            std::filesystem::remove_all(folder, error);
+            return !error;
+        }, 30))
+        return true;
+    std::string left = error.message();
+    for (std::filesystem::recursive_directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
+        if (it->is_regular_file(error))
+            left += "\n" + it->path().filename().string();
+    UNSCOPED_INFO("Still there: " << left);
+    return false;
 }
 
 // One per test: an empty folder for settings and temporary files. Whatever the
