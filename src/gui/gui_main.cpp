@@ -559,62 +559,14 @@ static void OnWebMessageReceived(const std::wstring& message)
 
     // ── Scan for partitions ──
     if (cmd == L"GUI_SCAN") {
-        // Scanning requires admin. We use the same --scan-save
-        // mechanism as the interactive mode: launch an elevated
-        // subprocess that writes results to a temp file.
+        std::vector<PartitionInfo> partitions;
+        scan_ext4_partitions_as_admin(partitions);   // empty when the user refuses
 
-        // Check if we're already elevated
-        wchar_t temp_dir[MAX_PATH] = {};
-        GetTempPathW(MAX_PATH, temp_dir);
-        std::wstring temp_file = std::wstring(temp_dir) + L"ext4w_scan.tmp";
-
-        // Get our exe path
-        if (!is_elevated()) {
-            // Launch elevated subprocess with --scan-save
-            std::wstring args = L"--scan-save \"" + temp_file + L"\"";
-
-            DWORD error = run_as_admin(args, 30000);
-            if (error != ERROR_SUCCESS && error != ERROR_TIMEOUT) {
-                post_to_js(L"{\"type\":\"scan_results\",\"partitions\":[]}");
-                return;
-            }
-        } else {
-            // Already elevated — scan directly
-            auto partitions = scan_ext4_partitions();
-            // Write to temp file in the same format as --scan-save
-            std::ofstream f(to_utf8(temp_file));
-            for (auto& p : partitions) {
-                f << to_utf8(p.device_path)
-                  << "|" << to_utf8(p.display_name) << "\n";
-            }
-            f.close();
-        }
-
-        // Read results from temp file
         std::wstring json = L"{\"type\":\"scan_results\",\"partitions\":[";
-        {
-            std::string tpath = to_utf8(temp_file);
-            std::ifstream f(tpath);
-            std::string line;
-            bool first = true;
-            while (std::getline(f, line)) {
-                if (line.empty()) continue;
-
-                // Parse "device_path|display_name" format
-                size_t sep = line.find('|');
-                if (sep == std::string::npos) continue;
-
-                std::string path = line.substr(0, sep);
-                std::string name = line.substr(sep + 1);
-
-                if (!first) json += L",";
-                first = false;
-
-                json += L"{\"path\":\"" + json_escape(to_wide(path)) +
-                        L"\",\"name\":\"" + json_escape(to_wide(name)) + L"\"}";
-            }
-            f.close();
-            DeleteFileW(temp_file.c_str());
+        for (size_t i = 0; i < partitions.size(); i++) {
+            if (i > 0) json += L",";
+            json += L"{\"path\":\"" + json_escape(partitions[i].device_path) +
+                    L"\",\"name\":\"" + json_escape(partitions[i].display_name) + L"\"}";
         }
         json += L"]}";
         post_to_js(json);

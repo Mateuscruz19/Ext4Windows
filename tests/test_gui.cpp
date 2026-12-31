@@ -477,8 +477,7 @@ TEST_CASE("find and mount a partition in the window", "[gui][window]")
           "Disk 0, Partition 3");
 }
 
-// The list of partitions starts with an invisible mark that sticks to the first path
-TEST_CASE("BUG: the first partition found can be mounted", "[gui][window][!shouldfail]")
+TEST_CASE("the first partition found can be mounted", "[gui][window]")
 {
     Sandbox sandbox;
     sandbox.write_config("language=0\n");
@@ -589,7 +588,7 @@ TEST_CASE("BUG: Browse does not hold the folder of the image", "[gui][window][!s
     CHECK(std::filesystem::current_path() == keep.folder);
 }
 
-TEST_CASE("BUG: scanning works when the user's name has an accent", "[gui][window][!shouldfail]")
+TEST_CASE("scanning works when the user's name has an accent", "[gui][window]")
 {
     Sandbox sandbox(L" Jo\u00e3o");
     TestImage image(L"w5.img");
