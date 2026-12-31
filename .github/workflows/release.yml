@@ -16,6 +16,12 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Check the version and write the release notes
+        shell: pwsh
+        run: |
+          python scripts/release_notes.py "${{ github.ref_name }}" > release_notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -23,7 +29,7 @@ jobs:
 
       - name: Download, verify, and install WinFsp 2.1.25156
         shell: pwsh
-        run: ./scripts/install-winfsp.ps1 -Destination installer/deps/winfsp-2.1.25156.msi -Install
+        run: ./scripts/install-winfsp.ps1 -Install
 
       - name: Configure
         run: cmake -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -B build -S .
@@ -71,6 +77,7 @@ jobs:
       - name: Upload release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release_notes.md
           files: |
             Ext4Windows-${{ github.ref_name }}-portable.zip
             build/ext4windows.exe

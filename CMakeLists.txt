@@ -1,12 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-project(Ext4Windows VERSION 1.3.0 LANGUAGES C CXX)
+project(Ext4Windows VERSION 2.0.0 LANGUAGES C CXX)
 
-set(EXT4W_RELEASE_VERSION "${CMAKE_PROJECT_VERSION}" CACHE STRING
-    "User-visible Ext4Windows release version")
-
-# Pass version to C++ code as a compile-time define
-add_compile_definitions(EXT4W_VERSION="${EXT4W_RELEASE_VERSION}")
+# The version above is the only one to change. The code gets it here, the
+# resource file writes it in the .exe, and the installer reads it from there.
+add_compile_definitions(EXT4W_VERSION="${PROJECT_VERSION}"
+    EXT4W_VERSION_NUMBERS=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

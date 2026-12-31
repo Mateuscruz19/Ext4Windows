@@ -43,8 +43,22 @@ jobs:
       - name: Check that every function has a test
         run: python scripts/check_tests.py build-debug
 
+      - name: Check that the changelog has this version
+        run: python scripts/release_notes.py
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer/ext4windows.iss
+
       # Last: the app installs WinFsp without the files needed to build
       - name: Install WinFsp with the app on a computer without it
         timeout-minutes: 5
         shell: pwsh
         run: ./scripts/check_winfsp_setup.ps1 "$PWD/build"
+
+      - name: Update 1.3.0 with the installer and remove it
+        timeout-minutes: 8
+        shell: pwsh
+        run: ./scripts/check_installer.ps1 build (Get-Item installer/Output/*.exe).FullName

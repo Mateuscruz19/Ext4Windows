@@ -16,7 +16,7 @@ import sys
 import shutil
 import zipfile
 
-VERSION = sys.argv[1] if len(sys.argv) > 1 else "1.3.0"
+VERSION = sys.argv[1] if len(sys.argv) > 1 else "2.0.0"
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD_DIR = os.path.join(PROJECT_ROOT, "build")
 OUTPUT_NAME = f"Ext4Windows-{VERSION}-portable"

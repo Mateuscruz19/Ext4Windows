@@ -23,7 +23,7 @@ CMakeUserPresets.json
 *.pdb
 *.ilk
 *.exp
-installer/deps/*.msi
+installer/Output/
 
 # OS
 Thumbs.db

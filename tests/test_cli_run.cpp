@@ -21,6 +21,7 @@
 #include "test_program.hpp"
 
 #include <algorithm>
+#pragma comment(lib, "version.lib")
 
 TEST_CASE("help, version and start screen need no server", "[cli-run]")
 {
@@ -525,4 +526,27 @@ TEST_CASE("the WinFsp installer can fail, be refused or want a restart", "[cli-r
     CHECK(ext4w(L"install-winfsp").code == 4);
     CHECK(missing.asked().empty());
     CHECK(missing.cleaned());
+}
+
+// Explorer shows it, and the installer takes its own version from there
+TEST_CASE("the version is written in both programs", "[cli-run]")
+{
+    for (const wchar_t* program : { L"ext4w_test.exe", L"ext4windows_test.exe" }) {
+        CAPTURE(program);
+        const std::wstring exe = test_folder() + program;
+        DWORD unused = 0;
+        std::vector<char> info(GetFileVersionInfoSizeW(exe.c_str(), &unused));
+        REQUIRE_FALSE(info.empty());
+        REQUIRE(GetFileVersionInfoW(exe.c_str(), 0, static_cast<DWORD>(info.size()), info.data()));
+        wchar_t* text = nullptr;
+        UINT length = 0;
+        REQUIRE(VerQueryValueW(info.data(), L"\\StringFileInfo\\040904B0\\ProductVersion",
+                               reinterpret_cast<void**>(&text), &length));
+        CHECK(ext4windows::wide_to_utf8(text) == EXT4W_VERSION);
+        VS_FIXEDFILEINFO* fixed = nullptr;
+        REQUIRE(VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &length));
+        CHECK(std::to_string(HIWORD(fixed->dwFileVersionMS)) + "." +
+              std::to_string(LOWORD(fixed->dwFileVersionMS)) + "." +
+              std::to_string(HIWORD(fixed->dwFileVersionLS)) == EXT4W_VERSION);
+    }
 }

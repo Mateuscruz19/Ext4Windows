@@ -42,3 +42,28 @@ IDR_GUI_HTML RCDATA "../assets/gui.html"
 // winfsp_setup.hpp runs it when WinFsp is missing.
 #define IDR_WINFSP_MSI 101
 IDR_WINFSP_MSI RCDATA "winfsp.msi"
+
+// What Explorer shows in Properties > Details. The numbers come from CMake.
+// Docs: https://learn.microsoft.com/en-us/windows/win32/menurc/versioninfo-resource
+1 VERSIONINFO
+FILEVERSION EXT4W_VERSION_NUMBERS
+PRODUCTVERSION EXT4W_VERSION_NUMBERS
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Ext4Windows"
+            VALUE "FileVersion", EXT4W_VERSION
+            VALUE "ProductName", "Ext4Windows"
+            VALUE "ProductVersion", EXT4W_VERSION
+            VALUE "LegalCopyright", "Copyright (C) 2026 Mateus Cruz. GPL-2.0-or-later."
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 0x4B0
+    END
+END

@@ -3,17 +3,22 @@
 ;
 ; To compile this installer:
 ;   1. Install Inno Setup from https://jrsoftware.org/isdl.php
-;   2. Open this file in Inno Setup Compiler
-;   3. Click Build > Compile (or Ctrl+F9)
+;   2. Build the project into the "build" folder
+;   3. Open this file in Inno Setup Compiler
+;   4. Click Build > Compile (or Ctrl+F9)
 ;
 ; The installer will be created in the "Output" folder.
 
 #define MyAppName "Ext4Windows"
-#define MyAppVersion "1.3.0"
+; Another build folder: ISCC /DBuildDir=<folder>
+#ifndef BuildDir
+  #define BuildDir AddBackslash(SourcePath) + "..\build"
+#endif
+#define MyAppVersion GetStringFileInfo(BuildDir + "\ext4windows.exe", "ProductVersion")
 #define MyAppPublisher "Ext4Windows"
 #define MyAppURL "https://github.com/Mateuscruz19/Ext4Windows"
 #define MyAppExeName "ext4windows.exe"
-#define WinFspMsiName "winfsp-2.1.25156.msi"
+#define WinFspMsiName "winfsp.msi"
 
 [Setup]
 AppId={{E4W-2026-EXT4-WINDOWS-DRIVER}
@@ -36,7 +41,7 @@ PrivilegesRequired=admin
 AppMutex=Local\Ext4WindowsServer
 UninstallDisplayIcon={app}\{#MyAppExeName}
 LicenseFile=..\LICENSE
-VersionInfoVersion=1.3.0.0
+VersionInfoVersion={#MyAppVersion}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -53,12 +58,13 @@ Name: "addtopath"; Description: "Add to system PATH"; GroupDescription: "System 
 Name: "autostart"; Description: "Start on Windows login"; GroupDescription: "System integration:"; Flags: unchecked
 
 [Files]
-; Main executable
-Source: "..\build\ext4windows.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The app, and the version for the terminal
+Source: "{#BuildDir}\ext4windows.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BuildDir}\ext4w.exe"; DestDir: "{app}"; Flags: ignoreversion
 
-; Exact WinFsp system installer, downloaded and SHA-256 verified by CI.
+; Exact WinFsp system installer, downloaded and SHA-256 verified by CMake.
 ; dontcopy embeds it without leaving it in the application directory.
-Source: "deps\{#WinFspMsiName}"; \
+Source: "{#BuildDir}\{#WinFspMsiName}"; \
     Hash: "073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a"; \
     Flags: dontcopy noencryption
 
@@ -91,6 +97,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "Ext4Windows"; \
     ValueData: """{app}\{#MyAppExeName}"" --server"; \
     Tasks: autostart; Flags: uninsdeletevalue
+; The app's own settings can turn this on later. Remove it with the app.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
+    ValueType: none; ValueName: "Ext4Windows"; Flags: dontcreatekey uninsdeletevalue
 
 ; Add to PATH (optional)
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; \
@@ -166,9 +175,8 @@ begin
   Result := Pos(';' + Param + ';', ';' + OrigPath + ';') = 0;
 end;
 
-// Install the exact WinFsp MSI embedded in this setup. The release workflow
-// downloads it from the official fixed-version URL and verifies its SHA-256
-// before Inno Setup is allowed to package it.
+// Install the exact WinFsp MSI embedded in this setup. CMake downloads it from
+// the official fixed-version URL and verifies its SHA-256.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   MsiPath: String;

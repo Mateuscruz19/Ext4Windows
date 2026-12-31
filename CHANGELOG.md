@@ -5,7 +5,70 @@ All notable changes to Ext4Windows will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.0] - Unreleased
+## [2.0.0] - Unreleased
+
+A new window, a new command line, and one file that runs without installing
+anything else. Many of the fixes are for problems you reported.
+
+### Changed: check your scripts
+
+- `mount` is read-only unless you add `--rw`. In 1.3.0 the command allowed
+  writing by default, although the help said otherwise.
+- `scan` only lists partitions. To mount one, use its name from the list:
+  `ext4w mount disk0:2`.
+- `ext4windows <image>` returns right away and the drive stays mounted. Add
+  `--foreground` to keep it only until Ctrl+C.
+- Unknown commands and options are errors, and the exit code says what went
+  wrong.
+
+### Added
+
+- New window. Mounted drives with their free space, Linux partitions with
+  their names and recent images are on one page, and a double click opens a
+  drive. It has a new logo too.
+- `ext4w`, the command line on its own, with `--json` for scripts. The
+  installer includes it.
+- WinFsp comes inside both programs. If it is missing, the window has an
+  Install button and the terminal has `ext4w install-winfsp` (#3)
+- Symbolic links open, for files and folders. Deleting a link leaves its
+  target alone.
+- Disks with 4096-byte sectors (#10)
+- Up to 26 drives at the same time. The limit was 2.
+
+### Fixed
+
+Files:
+
+- Creating a file with the name of an existing one could erase it
+- Folders with many files were listed only in part (#8)
+- Moving a file over another one failed, which is how many programs save
+- The new part of a file that grew could show old data instead of zeros
+
+Mounting:
+
+- Crash when mounting on computers with an older Visual C++ library (#7)
+- The window failed to open the first partition it found (#9). Thanks to
+  [@Adiker](https://github.com/Adiker) for finding the cause.
+- Images with accents in the path did not mount
+- A partition that Linux did not close properly mounted read-only and then did
+  not open (#6)
+- Read-only changed an image file when Linux had left work unfinished in it.
+  Nothing is written to a read-only disk or image now.
+- The same image or partition could be mounted twice, which can damage it
+- As Administrator, a drive could be mounted over an existing one and hide it
+
+Window and server:
+
+- The default access mode and the detailed log settings were ignored
+- Settings were lost when the Windows user name has an accent
+- "Start with Windows" did nothing for some users
+- Starting the app while the old server was closing left it without a server
+- New Linux disks are noticed when they are plugged in
+
+Thanks to [@Robislearning](https://github.com/Robislearning) for making the
+tests run on any computer. Every function in the app is now tested.
+
+## [1.3.0] - 2026-10-09
 
 Modern ext4 support. Huge thanks to [@BakaValen](https://github.com/BakaValen)
 for the fixes and the detailed technical record in
