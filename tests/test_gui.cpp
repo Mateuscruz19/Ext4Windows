@@ -708,11 +708,24 @@ TEST_CASE("the window restarts a server that stopped", "[gui][window]")
     CHECK(is_server_running());
 }
 
-// The switch is saved and shown, but no program reads it
-TEST_CASE("BUG: the debug switch makes the server write a log", "[gui][window][!shouldfail]")
+TEST_CASE("the debug switch makes the server write a log", "[gui][window]")
 {
     Sandbox sandbox;
     sandbox.write_config("language=0\ndebug=1\n");
+    struct Restore { ~Restore() { g_debug = false; } } restore;
+    const auto log = sandbox.folder / L"ext4windows_server.log";
     Window window;
-    CHECK(exists((sandbox.folder / L"ext4windows_server.log").wstring()));
+    CHECK(text_of(log).find("[DEBUG]") != std::string::npos);
+
+    // Off and on again, without restarting anything
+    window.js("$('s-dbg').click()");
+    CHECK(wait_until([&] { return text_of(sandbox.config()) == "language=0\ndebug=0\n"; }));
+    window.js("1");   // answered only after the switch was handled
+    send_pipe_command("STATUS");
+    const size_t size = text_of(log).size();
+    send_pipe_command("STATUS");
+    CHECK(text_of(log).size() == size);
+    window.js("$('s-dbg').click()");
+    CHECK(wait_until([&] { return text_of(log).size() > size; }));
+    CHECK(send_pipe_command("DEBUG maybe") == "ERROR Usage: DEBUG <ON|OFF>");
 }

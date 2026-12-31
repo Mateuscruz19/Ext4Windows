@@ -497,6 +497,15 @@ void MountManager::NotifyTray()
 
 // --- Path & Input Validation ---
 
+// Turn the debug log on or off while running
+static void set_debug(bool on)
+{
+    // The file stays open until the end: another thread may be writing to it
+    if (on && !g_debug_file)
+        g_debug_file = _wfopen(ext4windows::server_log_path().c_str(), L"w");
+    g_debug = on;
+}
+
 // --- Command Dispatcher ---
 
 using ext4windows::is_valid_drive_letter;
@@ -618,6 +627,15 @@ static std::string dispatch_command(MountManager& manager,
 
     if (action == "STATUS") {
         return manager.Status();
+    }
+
+    if (action == "DEBUG") {
+        std::string value;
+        iss >> value;
+        if (value != "ON" && value != "OFF")
+            return "ERROR Usage: DEBUG <ON|OFF>";
+        set_debug(value == "ON");
+        return "OK";
     }
 
     if (action == "QUIT") {
@@ -789,12 +807,8 @@ int run_server()
     FreeConsole();
 
     // If debug is enabled, log to a file since we have no console
-    if (g_debug) {
-        wchar_t temp_path[MAX_PATH] = {};
-        GetTempPathW(MAX_PATH, temp_path);
-        wcscat_s(temp_path, L"ext4windows_server.log");
-        g_debug_file = _wfopen(temp_path, L"w");
-    }
+    if (g_debug)
+        set_debug(true);
 
     dbg("Server starting");
 

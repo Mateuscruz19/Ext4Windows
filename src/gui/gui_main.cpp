@@ -607,6 +607,8 @@ static void OnWebMessageReceived(const std::wstring& message)
     if (cmd == L"GUI_SET_DEBUG") {
         bool on = json_get_bool(message, L"value");
         write_config_value("debug", on ? "1" : "0");
+        g_debug = on;
+        send_pipe_command(on ? "DEBUG ON" : "DEBUG OFF");
         return;
     }
 
@@ -1121,7 +1123,11 @@ int gui_main()
     // ── Ensure server is running ──
     // Start the background server if it's not already running,
     // so the GUI can send commands immediately.
-    ensure_server();
+    // A server that Windows started at login does not know the setting yet.
+    if (read_config_value("debug") == "1")
+        g_debug = true;
+    if (ensure_server() && g_debug)
+        send_pipe_command("DEBUG ON");
 
     // ── Message loop ──
     // This is the heart of every Windows application. GetMessage()

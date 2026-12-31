@@ -43,7 +43,7 @@ static const DWORD PIPE_BUFFER_SIZE = 4096;
 //   MOUNT_PARTITION <drive_letter> <RW|RO> <device_path>
 //   UNMOUNT <drive_letter>
 //   STATUS
-//   SCAN
+//   DEBUG <ON|OFF>
 //   QUIT
 //
 // --- Response format (server -> client) ---
