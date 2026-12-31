@@ -130,3 +130,11 @@ TEST_CASE("JSON output escapes Windows paths", "[cli]")
           "[{\"drive\":\"Z:\",\"source\":\"C:\\\\x.img\",\"mode\":\"ro\"},"
           "{\"drive\":\"Y:\",\"source\":\"disk0:6\",\"mode\":\"rw\"}]");
 }
+
+TEST_CASE("install-winfsp takes nothing else", "[cli]")
+{
+    CHECK(parse_cli({ L"install-winfsp" }).command == Command::InstallWinfsp);
+    CHECK(parse_cli({ L"install-winfsp" }).error.empty());
+    CHECK_FALSE(parse_cli({ L"install-winfsp", L"Z:" }).error.empty());
+    CHECK_FALSE(parse_cli({ L"install-winfsp", L"--json" }).error.empty());
+}

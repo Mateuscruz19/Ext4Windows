@@ -40,6 +40,8 @@ constexpr NTSTATUS EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED =
     static_cast<NTSTATUS>(0xC0E40001u);
 constexpr NTSTATUS EXT4W_STATUS_UNSUPPORTED_RW_FEATURE =
     static_cast<NTSTATUS>(0xC0E40002u);
+constexpr NTSTATUS EXT4W_STATUS_WINFSP_MISSING =
+    static_cast<NTSTATUS>(0xC0E40003u);
 
 // Context stored per open file/directory handle.
 struct Ext4FileContext {

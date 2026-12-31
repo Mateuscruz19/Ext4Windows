@@ -21,6 +21,7 @@
 
 #include "test_image.hpp"
 #include "platform.hpp"
+#include "winfsp_setup.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -47,7 +48,8 @@ inline std::wstring test_folder()
 inline Program start(const wchar_t* program, const std::wstring& args, DWORD flags,
                      const std::string& input = "")
 {
-    const std::wstring exe = test_folder() + program;
+    // An absolute path replaces the folder
+    const std::wstring exe = (std::filesystem::path(test_folder()) / program).wstring();
     std::wstring cmd = L"\"" + exe + L"\" " + args;
 
     SECURITY_ATTRIBUTES inherit = { sizeof(inherit), nullptr, TRUE };
@@ -215,6 +217,51 @@ public:
         std::filesystem::create_directories(config().parent_path());
         std::ofstream(config(), std::ios::binary) << text;
     }
+};
+
+// A computer without WinFsp. A script stands in for the Windows Installer: it
+// writes down what it was asked, keeps the installer and, when `works`, puts
+// the real library where the app looks for it.
+class NoWinfsp {
+public:
+    NoWinfsp(const Sandbox& sandbox, int code = 0, bool works = true)
+        : folder_(sandbox.folder), real_(ext4windows::winfsp_dll()),
+          target_(L"EXT4W_TEST_WINFSP", (folder_ / L"WinFsp").wstring()),
+          installer_(L"EXT4W_TEST_MSIEXEC", (folder_ / L"msiexec.cmd").wstring())
+    {
+        REQUIRE(std::filesystem::exists(real_));
+        std::filesystem::create_directories(folder_ / L"WinFsp" / L"bin");
+        std::ofstream script(folder_ / L"msiexec.cmd");
+        script << "@echo off\necho %*>> \"%~dp0asked.txt\"\ncopy /y %2 \"%~dp0used.msi\" >nul\n";
+        if (works)
+            script << "copy /y \"" << std::filesystem::path(real_).string()
+                   << "\" \"%~dp0WinFsp\\bin\" >nul\n";
+        script << "exit /b " << code << "\n";
+    }
+    std::string asked() const { return text_of(folder_ / L"asked.txt"); }
+    std::string used() const { return text_of(folder_ / L"used.msi"); }
+    // The temporary copy of the installer must be gone
+    bool cleaned() const
+    {
+        for (const auto& file : std::filesystem::directory_iterator(folder_))
+            if (file.path().filename().wstring().rfind(L"ext4windows_winfsp_", 0) == 0)
+                return false;
+        return true;
+    }
+    void put_old_version() const
+    {
+        std::ifstream file(real_, std::ios::binary);
+        std::string dll{ std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+        const size_t info = dll.find("\xBD\x04\xEF\xFE");   // start of VS_FIXEDFILEINFO
+        REQUIRE(info != std::string::npos);
+        dll.replace(info + 8, 4, std::string("\0\0\x02\0", 4));   // version 2.0
+        std::ofstream(folder_ / L"WinFsp" / L"bin" / L"winfsp-x64.dll", std::ios::binary) << dll;
+    }
+
+private:
+    std::filesystem::path folder_;
+    std::wstring real_;   // before the settings below change where to look
+    Setting target_, installer_;
 };
 
 inline std::wstring quoted(const TestImage& image) { return L"\"" + image.path + L"\""; }

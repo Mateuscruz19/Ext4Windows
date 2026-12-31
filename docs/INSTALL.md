@@ -5,7 +5,6 @@
 The setup is an offline installer. It contains:
 
 - Ext4Windows;
-- the matching `winfsp-x64.dll` user-mode library;
 - the official WinFsp `2.1.25156` MSI;
 - the project license and the modern ext4 technical fix record
   (`modern-ext4-r8-fix-record.md`, contributed by @BakaValen).
@@ -27,6 +26,17 @@ may require a restart after a WinFsp upgrade.
 
 Official WinFsp release:
 <https://github.com/winfsp/winfsp/releases/tag/v2.1>
+
+## Without the installer
+
+`ext4windows.exe` and the terminal-only `ext4w.exe` need no other file. The same
+WinFsp MSI is inside them, with its SHA-256 checked when they are built. When
+WinFsp is missing or older, the window shows an Install button, and in a
+terminal you run:
+
+```powershell
+ext4w install-winfsp
+```
 
 ## Install
 

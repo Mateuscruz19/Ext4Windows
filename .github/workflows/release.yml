@@ -36,27 +36,15 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path release | Out-Null
           Copy-Item build/ext4windows.exe release/
-          Copy-Item build/winfsp-x64.dll release/
-          Copy-Item installer/deps/winfsp-2.1.25156.msi release/
           Copy-Item LICENSE release/LICENSE.txt
           Copy-Item assets/ext4windows.ico release/
           Copy-Item docs/INSTALL.md release/
           Copy-Item docs/modern-ext4-r8-fix-record.md release/
 
+      # ext4windows.exe and ext4w.exe need no other file. The zip adds the documents.
       - name: Create portable zip
         run: Compress-Archive -Path release/* -DestinationPath Ext4Windows-${{ github.ref_name }}-portable.zip
         shell: pwsh
-
-      # The terminal-only build, for people who do not want the window
-      - name: Create CLI zip
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path release-cli | Out-Null
-          Copy-Item build/ext4w.exe release-cli/
-          Copy-Item build/winfsp-x64.dll release-cli/
-          Copy-Item installer/deps/winfsp-2.1.25156.msi release-cli/
-          Copy-Item LICENSE release-cli/LICENSE.txt
-          Compress-Archive -Path release-cli/* -DestinationPath Ext4Windows-${{ github.ref_name }}-cli.zip
 
       - name: Build installer
         shell: pwsh
@@ -69,8 +57,8 @@ jobs:
         run: |
           $files = @(
             "Ext4Windows-${{ github.ref_name }}-portable.zip",
-            "Ext4Windows-${{ github.ref_name }}-cli.zip",
-            "release/ext4windows.exe"
+            "build/ext4windows.exe",
+            "build/ext4w.exe"
           ) + (Get-ChildItem installer/Output/*.exe | ForEach-Object FullName)
 
           $lines = foreach ($file in $files) {
@@ -85,7 +73,7 @@ jobs:
         with:
           files: |
             Ext4Windows-${{ github.ref_name }}-portable.zip
-            Ext4Windows-${{ github.ref_name }}-cli.zip
-            release/ext4windows.exe
+            build/ext4windows.exe
+            build/ext4w.exe
             installer/Output/*.exe
             SHA256SUMS.txt

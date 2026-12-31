@@ -422,3 +422,88 @@ TEST_CASE("the programs need no Visual C++ library", "[cli-run]")
         CHECK(exe.find("ucrtbase") == std::string::npos);
     }
 }
+
+// ============================================================
+//  WinFsp, the driver that creates the drives, comes inside the program
+// ============================================================
+
+TEST_CASE("the program opens alone in a folder", "[cli-run][winfsp]")
+{
+    Sandbox sandbox;
+    const auto exe = sandbox.folder / L"alone.exe";
+    std::filesystem::copy_file(test_folder() + L"ext4w_test.exe", exe);
+    Result r = run(exe.c_str(), L"version");
+    CHECK(r.code == 0);
+    CHECK(r.out == EXT4W_VERSION "\n");
+}
+
+TEST_CASE("without WinFsp a mount says how to install it, and then works", "[cli-run][winfsp]")
+{
+    Sandbox sandbox;
+    TestImage image(L"driver.img", [] { img_write("/img/a.txt", "from linux"); });
+    NoWinfsp missing(sandbox);
+    const std::wstring drive = std::wstring(1, free_drive_letter()) + L":";
+
+    Result r = ext4w(L"mount " + quoted(image) + L" " + drive);
+    CHECK(r.code == 1);
+    CHECK(has(r, "WinFsp, the driver that creates the drives, is missing or too old."));
+    CHECK(has(r, "ext4w_test install-winfsp"));
+    r = ext4w(L"mount " + quoted(image) + L" " + drive + L" --foreground");
+    CHECK(r.code == 1);
+    CHECK(has(r, "ext4w_test install-winfsp"));
+
+    r = ext4w(L"install-winfsp");
+    CHECK(r.code == 0);
+    CHECK(r.out == "WinFsp is installed.\n");
+    CHECK(missing.asked().rfind("/i \"", 0) == 0);
+    CHECK(missing.asked().find("/passive /norestart") != std::string::npos);
+    CHECK(missing.used().size() > 2000000);
+    CHECK(missing.used() == text_of(test_folder() + L"..\\winfsp.msi"));
+    CHECK(missing.cleaned());
+
+    // The same server finds it, without starting again
+    CHECK(ext4w(L"mount " + quoted(image) + L" " + drive).code == 0);
+    CHECK(read_file(drive + L"\\a.txt") == "from linux");
+
+    // Asked again, it repairs
+    CHECK(ext4w(L"install-winfsp").code == 0);
+    CHECK(missing.asked().find("\n/fomus \"") != std::string::npos);
+}
+
+TEST_CASE("an old WinFsp is replaced", "[cli-run][winfsp]")
+{
+    Sandbox sandbox;
+    TestImage image(L"olddriver.img");
+    NoWinfsp missing(sandbox);
+    missing.put_old_version();
+    CHECK(has(ext4w(L"mount " + quoted(image)), "missing or too old"));
+    CHECK(ext4w(L"install-winfsp").code == 0);
+    CHECK(missing.asked().rfind("/i \"", 0) == 0);
+    CHECK(ext4w(L"mount " + quoted(image)).code == 0);
+}
+
+TEST_CASE("the WinFsp installer can fail, be refused or want a restart", "[cli-run][winfsp]")
+{
+    struct { int code; bool works; int exit; const char* text; } cases[] = {
+        { 3010, true, 0, "Restart Windows to finish" },
+        { 1641, true, 0, "Restart Windows to finish" },
+        { 1602, false, 4, "Administrator access is needed" },
+        { 1618, false, 1, "Windows error 1618" },
+        { 0, false, 1, "Windows error 1603" },   // says yes, but nothing was installed
+    };
+    for (const auto& c : cases) {
+        INFO("installer code " << c.code);
+        Sandbox sandbox;
+        NoWinfsp missing(sandbox, c.code, c.works);
+        Result r = ext4w(L"install-winfsp");
+        CHECK(r.code == c.exit);
+        CHECK(has(r, c.text));
+        CHECK(missing.cleaned());
+    }
+    Sandbox sandbox;
+    NoWinfsp missing(sandbox);
+    Setting deny(L"EXT4W_TEST_DENY_ADMIN", L"1");
+    CHECK(ext4w(L"install-winfsp").code == 4);
+    CHECK(missing.asked().empty());
+    CHECK(missing.cleaned());
+}

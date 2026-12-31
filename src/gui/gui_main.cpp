@@ -41,6 +41,7 @@
 #include "../debug_log.hpp"        // g_debug, dbg()
 #include "../partition_scanner.hpp" // scan_ext4_partitions
 #include "../platform.hpp"         // Administrator, opening programs
+#include "../winfsp_setup.hpp"     // the driver that creates the drives
 
 // Windows headers
 #include <windows.h>
@@ -63,6 +64,7 @@
 #pragma comment(lib, "dwmapi.lib")
 
 #include <string>
+#include <thread>
 #include <vector>
 #include <functional>
 #include <filesystem>
@@ -441,6 +443,9 @@ static bool json_get_bool(const std::wstring& json, const std::wstring& key)
     return json.find(L"true", pos) < json.find(L"}", pos);
 }
 
+// Sent by the thread below when it ends. wParam is the Windows error.
+static const UINT WM_WINFSP_DONE = WM_APP + 2;
+
 static void OnWebMessageReceived(const std::wstring& message)
 {
     std::wstring cmd = json_get_string(message, L"command");
@@ -607,6 +612,16 @@ static void OnWebMessageReceived(const std::wstring& message)
             std::wstring path = drive + L":\\";
             open_with_windows(path);
         }
+        return;
+    }
+
+    // ── Install WinFsp ──
+    // It takes a while. In a thread of its own, the window keeps answering.
+    // Docs: https://en.cppreference.com/w/cpp/thread/thread
+    if (cmd == L"GUI_INSTALL_WINFSP") {
+        std::thread([window = g_hwnd] {
+            PostMessageW(window, WM_WINFSP_DONE, install_winfsp(), 0);
+        }).detach();
         return;
     }
 
@@ -812,6 +827,9 @@ static void InitWebView(HWND hwnd)
                                         }
                                         json += L"]";
 
+                                        json += L",\"winfsp\":";
+                                        json += winfsp_ready() ? L"true" : L"false";
+
                                         // Config
                                         json += L",\"config\":{";
                                         json += L"\"autostart\":";
@@ -937,6 +955,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         //   winuser/nf-winuser-settimer
         SetTimer(hwnd, TIMER_SERVER_CHECK, 3000, nullptr);
         return 0;
+
+    case WM_WINFSP_DONE: {
+        const bool ok = wParam == ERROR_SUCCESS || wParam == ERROR_SUCCESS_REBOOT_REQUIRED;
+        post_to_js(std::wstring(L"{\"type\":\"winfsp\",\"ok\":") + (ok ? L"true" : L"false") +
+                   L",\"code\":" + std::to_wstring(wParam) + L"}");
+        return 0;
+    }
 
     case WM_TIMER:
         if (wParam == TIMER_SERVER_CHECK && g_webview) {

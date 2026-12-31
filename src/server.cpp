@@ -166,6 +166,29 @@ static void remove_drive_icon(wchar_t drive_letter)
         (std::wstring(1, drive_letter) + L":\\").c_str(), nullptr);
 }
 
+// What to tell the user when a mount fails
+static std::string mount_error(NTSTATUS status, wchar_t drive_letter)
+{
+    if (status == EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED)
+        return "ERROR Linux orphan recovery is required. Boot Linux, "
+               "mount this filesystem, shut Linux down cleanly, then "
+               "retry read-write. Read-only mounting is available.";
+    if (status == EXT4W_STATUS_UNSUPPORTED_RW_FEATURE)
+        return "ERROR This filesystem uses a feature that this build "
+               "cannot safely write. Mount it read-only instead.";
+    if (status == EXT4W_STATUS_WINFSP_MISSING)   // the window looks for "ERROR WinFsp"
+        return "ERROR WinFsp, the driver that creates the drives, is missing or too old. "
+               "To install it, run: " + ext4windows::program_name() + " install-winfsp";
+    char msg[256];
+    if (status == STATUS_OBJECT_NAME_COLLISION)
+        snprintf(msg, sizeof(msg), "ERROR Drive %c: is already in use",
+                 static_cast<char>(drive_letter));
+    else
+        snprintf(msg, sizeof(msg), "ERROR Mount failed on %c: (status=0x%08lX)",
+                 static_cast<char>(drive_letter), status);
+    return msg;
+}
+
 // --- MountManager ---
 
 MountManager::MountManager() {}
@@ -236,23 +259,7 @@ std::string MountManager::MountImage(const std::wstring& image_path,
     NTSTATUS status = fs->Mount(bdev, mount_point, !read_write, instance_id);
     if (!NT_SUCCESS(status)) {
         destroy_file_blockdev(bdev);
-        if (status == EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED)
-            return "ERROR Linux orphan recovery is required. Boot Linux, "
-                   "mount this filesystem, shut Linux down cleanly, then "
-                   "retry read-write. Read-only mounting is available.";
-        if (status == EXT4W_STATUS_UNSUPPORTED_RW_FEATURE)
-            return "ERROR This filesystem uses a feature that this build "
-                   "cannot safely write. Mount it read-only instead.";
-        char msg[256];
-        if (status == STATUS_OBJECT_NAME_COLLISION) {
-            snprintf(msg, sizeof(msg), "ERROR Drive %c: is already in use",
-                     static_cast<char>(drive_letter));
-            return msg;
-        }
-        snprintf(msg, sizeof(msg),
-                 "ERROR Mount failed on %c: (status=0x%08lX)",
-                 static_cast<char>(drive_letter), status);
-        return msg;
+        return mount_error(status, drive_letter);
     }
 
     // Store the mount entry
@@ -325,23 +332,7 @@ std::string MountManager::MountPartition(const std::wstring& device_path,
     NTSTATUS status = fs->Mount(bdev, mount_point, !read_write, instance_id);
     if (!NT_SUCCESS(status)) {
         destroy_partition_blockdev(bdev);
-        if (status == EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED)
-            return "ERROR Linux orphan recovery is required. Boot Linux, "
-                   "mount this filesystem, shut Linux down cleanly, then "
-                   "retry read-write. Read-only mounting is available.";
-        if (status == EXT4W_STATUS_UNSUPPORTED_RW_FEATURE)
-            return "ERROR This filesystem uses a feature that this build "
-                   "cannot safely write. Mount it read-only instead.";
-        char msg[256];
-        if (status == STATUS_OBJECT_NAME_COLLISION) {
-            snprintf(msg, sizeof(msg), "ERROR Drive %c: is already in use",
-                     static_cast<char>(drive_letter));
-            return msg;
-        }
-        snprintf(msg, sizeof(msg),
-                 "ERROR Mount failed on %c: (status=0x%08lX)",
-                 static_cast<char>(drive_letter), status);
-        return msg;
+        return mount_error(status, drive_letter);
     }
 
     // Store the mount entry

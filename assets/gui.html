@@ -146,6 +146,8 @@ legend { padding: 0 6px; font-weight: 600; color: var(--navy); }
 .dot { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 1px solid var(--navy); border-radius: 50%; background: var(--orange); }
 .off .dot { background: transparent; }
 
+.need { flex: none; display: flex; align-items: center; gap: 16px; padding: 10px 20px; border-top: 1px solid #C4682A; background: linear-gradient(#FFF6EE, #FFDDBF); }
+.need span { flex: 1; }
 .toast { position: fixed; right: 20px; bottom: 124px; max-width: 460px; overflow-wrap: anywhere; padding: 11px 16px; border: 1px solid #6F7D98; border-radius: 4px; background: linear-gradient(#fff, #E9EEF6); box-shadow: 0 4px 14px rgba(5,8,15,.4); visibility: hidden; opacity: 0; transition: opacity .15s; }
 .toast.show { visibility: visible; opacity: 1; }
 .toast.err { border-color: #C4682A; background: linear-gradient(#FFF6EE, #FFDDBF); }
@@ -274,6 +276,11 @@ legend { padding: 0 6px; font-weight: 600; color: var(--navy); }
     </div>
 </main>
 
+<div class="need" id="need" role="alert" hidden>
+    <span data-i="need_winfsp"></span>
+    <button class="btn" id="btn-winfsp" onclick="installWinfsp()" data-i="install"></button>
+</div>
+
 <div class="deck" id="deck">
     <div class="ctl" id="ctl-mount">
         <label><span data-i="drive"></span> <select id="drv" onchange="deck()"></select></label>
@@ -339,6 +346,14 @@ var T = {
     select_file:  ["Select an image file first","Selecione um arquivo de imagem primeiro","Seleccione un archivo de imagen primero","W\u00e4hlen Sie zuerst eine Image-Datei aus","S\u00e9lectionnez d'abord un fichier image","\u8bf7\u5148\u9009\u62e9\u4e00\u4e2a\u955c\u50cf\u6587\u4ef6","\u5148\u306b\u30a4\u30e1\u30fc\u30b8\u30d5\u30a1\u30a4\u30eb\u3092\u9078\u629e","\u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043e\u0431\u0440\u0430\u0437"],
     mounted_on:   ["Mounted on","Montado em","Montado en","Eingeh\u00e4ngt auf","Mont\u00e9 sur","\u5df2\u6302\u8f7d\u5230","\u30de\u30a6\u30f3\u30c8\u5148","\u041f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u043a"],
     unmounted:    ["Unmounted","Desmontado","Desmontado","Ausgeh\u00e4ngt","D\u00e9mont\u00e9","\u5df2\u5378\u8f7d","\u30a2\u30f3\u30de\u30a6\u30f3\u30c8\u6e08\u307f","\u041e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u043e"],
+
+    need_winfsp:  ["WinFsp, the driver that creates the drives, is missing or too old. It comes with this app.","Falta o WinFsp, o driver que cria as unidades, ou ele é antigo. Ele já vem com o app.","Falta WinFsp, el controlador que crea las unidades, o es antiguo. Viene con esta aplicación.","WinFsp, der Treiber für die Laufwerke, fehlt oder ist zu alt. Er ist in dieser App enthalten.","WinFsp, le pilote qui crée les lecteurs, est absent ou trop ancien. Il est fourni avec l'application.","缺少创建驱动器所需的 WinFsp 驱动程序，或版本过旧。本应用已自带。","ドライブを作成する WinFsp がないか、古すぎます。このアプリに含まれています。","Драйвер WinFsp, который создаёт диски, отсутствует или устарел. Он входит в приложение."],
+    install:      ["Install","Instalar","Instalar","Installieren","Installer","安装","インストール","Установить"],
+    installing:   ["Installing...","Instalando...","Instalando...","Wird installiert...","Installation...","正在安装...","インストール中...","Установка..."],
+    winfsp_ok:    ["WinFsp installed. You can mount now.","WinFsp instalado. Já pode montar.","WinFsp instalado. Ya puedes montar.","WinFsp installiert. Sie können jetzt einhängen.","WinFsp installé. Vous pouvez monter.","WinFsp 已安装，现在可以挂载。","WinFsp をインストールしました。マウントできます。","WinFsp установлен. Можно монтировать."],
+    winfsp_boot:  ["WinFsp installed. Restart Windows to finish.","WinFsp instalado. Reinicie o Windows para concluir.","WinFsp instalado. Reinicia Windows para terminar.","WinFsp installiert. Starten Sie Windows neu.","WinFsp installé. Redémarrez Windows pour terminer.","WinFsp 已安装，请重启 Windows 完成安装。","WinFsp をインストールしました。Windows を再起動してください。","WinFsp установлен. Перезагрузите Windows."],
+    winfsp_no:    ["Windows did not allow the installation. Try again and accept.","O Windows não permitiu a instalação. Tente de novo e aceite.","Windows no permitió la instalación. Inténtalo de nuevo y acepta.","Windows hat die Installation nicht erlaubt. Erneut versuchen und zustimmen.","Windows n'a pas autorisé l'installation. Réessayez et acceptez.","Windows 未允许安装。请重试并接受。","インストールが許可されませんでした。もう一度試して許可してください。","Windows не разрешила установку. Повторите и согласитесь."],
+    winfsp_err:   ["Could not install WinFsp. Windows error:","Não foi possível instalar o WinFsp. Erro do Windows:","No se pudo instalar WinFsp. Error de Windows:","WinFsp konnte nicht installiert werden. Windows-Fehler:","Impossible d'installer WinFsp. Erreur Windows :","无法安装 WinFsp。Windows 错误：","WinFsp をインストールできませんでした。Windows エラー:","Не удалось установить WinFsp. Ошибка Windows:"],
 
     /* Windows 7 redesign */
     tagline:      ["Linux disks on your Windows","Discos Linux no seu Windows","Discos Linux en tu Windows","Linux-Laufwerke unter Windows","Vos disques Linux sous Windows","在 Windows 上使用 Linux 磁盘","Windows で Linux ディスクを","Диски Linux в вашей Windows"],
@@ -498,7 +513,8 @@ function act() {
             toast(tr(tab === 'status' ? 'unmounted' : 'mounted_on') + ' ' + d + ':');
             if (tab === 'mount') $('m-path').value = '';
             if (tab !== 'status') S.sel = d;
-        } else toast(r.replace('ERROR ', ''), true);
+        } else if (r.startsWith('ERROR WinFsp')) $('need').hidden = false;
+        else toast(r.replace('ERROR ', ''), true);
         deck(); refreshStatus(); post('GUI_REFRESH_DRIVES');
     });
 }
@@ -523,6 +539,20 @@ function refreshStatus() {
         if (JSON.stringify(ms) === JSON.stringify(S.mounts)) return;
         S.mounts = ms; lists(); deck();
     });
+}
+
+/* ═══ WinFsp ═══ */
+function installWinfsp() {
+    var b = $('btn-winfsp');
+    b.disabled = true; b.textContent = tr('installing');
+    post('GUI_INSTALL_WINFSP');
+}
+/* 1223: the user refused. 3010: Windows wants a restart. */
+function winfspDone(ok, code) {
+    var b = $('btn-winfsp');
+    b.disabled = false; b.textContent = tr('install');
+    $('need').hidden = ok;
+    toast(ok ? tr(code === 3010 ? 'winfsp_boot' : 'winfsp_ok') : code === 1223 ? tr('winfsp_no') : tr('winfsp_err') + ' ' + code, !ok);
 }
 
 function doScan() {
@@ -554,6 +584,7 @@ window.chrome.webview.addEventListener('message', function(e) {
     if (d.type === 'server_status') { S.online = d.running; showServer(); }
     if (d.type === 'window') { S.max = d.maximized; showMax(); document.body.classList.toggle('inactive', !d.active); }
     if (d.type === 'file_selected') { $('m-path').value = d.path; go('mount'); }
+    if (d.type === 'winfsp') winfspDone(d.ok, d.code);
     if (d.type === 'scan_results') showScan(d.partitions || []);
     if (d.type === 'init') {
         if (d.version) S.version = d.version;
@@ -568,6 +599,7 @@ window.chrome.webview.addEventListener('message', function(e) {
             $('s-mode').value = d.config.default_mode; useMode(d.config.default_mode);
         }
         if (d.language !== undefined) { L = d.language; applyLang(); }
+        if (d.winfsp !== undefined) $('need').hidden = d.winfsp;
         if (d.first_launch) $('lang-pick').hidden = false;
         deck();
     }

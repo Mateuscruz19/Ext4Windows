@@ -258,7 +258,7 @@ DWORD scan_ext4_partitions_as_admin(std::vector<PartitionInfo>& results)
         return GetLastError();
 
     DWORD exit_code = 1;
-    DWORD err = ext4windows::run_as_admin(L"--scan-save \"" + std::wstring(temp_file) + L"\"",
+    DWORD err = ext4windows::run_as_admin(ext4windows::exe_path(), L"--scan-save \"" + std::wstring(temp_file) + L"\"",
                                           60000, &exit_code);
     if (err != ERROR_SUCCESS || exit_code != 0) {
         DeleteFileW(temp_file);

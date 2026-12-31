@@ -34,6 +34,10 @@ jobs:
         working-directory: build/tests
         run: ctest --output-on-failure
 
+      - name: Install WinFsp with the app on a computer without it
+        shell: pwsh
+        run: ./scripts/check_winfsp_setup.ps1 "$PWD/build"
+
       # A Debug build keeps every function separate, so each can be measured
       - name: Build for measuring
         run: |

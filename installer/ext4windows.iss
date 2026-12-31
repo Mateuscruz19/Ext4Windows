@@ -56,9 +56,6 @@ Name: "autostart"; Description: "Start on Windows login"; GroupDescription: "Sys
 ; Main executable
 Source: "..\build\ext4windows.exe"; DestDir: "{app}"; Flags: ignoreversion
 
-; WinFsp runtime DLL
-Source: "..\build\winfsp-x64.dll"; DestDir: "{app}"; Flags: ignoreversion
-
 ; Exact WinFsp system installer, downloaded and SHA-256 verified by CI.
 ; dontcopy embeds it without leaving it in the application directory.
 Source: "deps\{#WinFspMsiName}"; \
@@ -74,6 +71,10 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; Installation, dependency, and safety notes
 Source: "..\docs\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\modern-ext4-r8-fix-record.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+; Older versions kept a copy here. The installed WinFsp is used now.
+Type: files; Name: "{app}\winfsp-x64.dll"
 
 [Icons]
 ; Start Menu

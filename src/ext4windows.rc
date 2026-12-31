@@ -37,3 +37,8 @@ IDI_APPICON ICON "../assets/ext4windows.ico"
 #define IDR_GUI_HTML 100
 IDR_GUI_HTML RCDATA "../assets/gui.html"
 #endif
+
+// The official WinFsp installer, downloaded by CMake into the build folder.
+// winfsp_setup.hpp runs it when WinFsp is missing.
+#define IDR_WINFSP_MSI 101
+IDR_WINFSP_MSI RCDATA "winfsp.msi"

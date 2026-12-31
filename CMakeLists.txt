@@ -21,6 +21,20 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 find_package(WinFsp REQUIRED)
 
+# The official WinFsp installer goes inside the .exe (see src/winfsp_setup.hpp).
+# The script says which one, and a file with another SHA-256 stops the build.
+# Docs: https://cmake.org/cmake/help/latest/command/file.html#download
+file(READ scripts/install-winfsp.ps1 _script)
+string(REGEX MATCH "winFspVersion = '([^']+)'" _ "${_script}")
+set(WINFSP_VERSION "${CMAKE_MATCH_1}")
+string(REGEX MATCH "winFspUrl = '([^']+)'" _ "${_script}")
+set(_winfsp_url "${CMAKE_MATCH_1}")
+string(REGEX MATCH "winFspSha256 = '([^']+)'" _ "${_script}")
+file(DOWNLOAD "${_winfsp_url}" "${CMAKE_BINARY_DIR}/winfsp.msi"
+    EXPECTED_HASH "SHA256=${CMAKE_MATCH_1}" TLS_VERIFY ON)
+include_directories("${CMAKE_BINARY_DIR}")   # where the resource file finds it
+add_compile_definitions(EXT4W_WINFSP_VERSION="${WINFSP_VERSION}")
+
 # WebView2 — embedded Chromium browser for the GUI
 # The SDK lives in external/webview2/ (downloaded from NuGet).
 # Uses WebView2LoaderStatic.lib so no extra DLL is needed at runtime.
@@ -53,10 +67,10 @@ add_executable(ext4windows
     src/ext4windows.rc
 )
 
-# The GUI page and icon are packed into the .exe by the resource file. CMake
+# The GUI page, icon and WinFsp installer are packed into the .exe by the resource file. CMake
 # does not see that by itself, so list them here to rebuild when they change.
 set_source_files_properties(src/ext4windows.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.html;${CMAKE_CURRENT_SOURCE_DIR}/assets/ext4windows.ico"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/gui.html;${CMAKE_CURRENT_SOURCE_DIR}/assets/ext4windows.ico;${CMAKE_BINARY_DIR}/winfsp.msi"
 )
 
 target_include_directories(ext4windows PRIVATE src)
@@ -100,19 +114,6 @@ option(EXT4W_TEST_INSTANCE "Use a separate background server" OFF)
 if(EXT4W_TEST_INSTANCE)
     target_compile_definitions(ext4windows PRIVATE EXT4W_TEST_INSTANCE)
     target_compile_definitions(ext4w PRIVATE EXT4W_TEST_INSTANCE)
-endif()
-
-# Copy winfsp-x64.dll next to the executable so it can find it at runtime
-get_filename_component(_winfsp_sdk_dir "${WINFSP_LIBRARY}" DIRECTORY)
-get_filename_component(_winfsp_root "${_winfsp_sdk_dir}" DIRECTORY)
-set(_winfsp_dll "${_winfsp_root}/bin/winfsp-x64.dll")
-if(EXISTS "${_winfsp_dll}")
-    add_custom_command(TARGET ext4windows POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${_winfsp_dll}"
-            "$<TARGET_FILE_DIR:ext4windows>"
-        COMMENT "Copying winfsp-x64.dll to build directory"
-    )
 endif()
 
 # Tests (Catch2)

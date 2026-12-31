@@ -40,7 +40,10 @@ if(WinFsp_FOUND AND NOT TARGET WinFsp::WinFsp)
     add_library(WinFsp::WinFsp INTERFACE IMPORTED)
     set_target_properties(WinFsp::WinFsp PROPERTIES
         INTERFACE_INCLUDE_DIRECTORIES "${WINFSP_INCLUDE_DIR}"
-        INTERFACE_LINK_LIBRARIES "${WINFSP_LIBRARY}"
+        # Load the library only when it is used, so the program opens without it
+        # Docs: https://learn.microsoft.com/en-us/cpp/build/reference/linker-support-for-delay-loaded-dlls
+        INTERFACE_LINK_LIBRARIES "${WINFSP_LIBRARY};delayimp"
+        INTERFACE_LINK_OPTIONS "/DELAYLOAD:winfsp-x64.dll"
     )
 endif()
 

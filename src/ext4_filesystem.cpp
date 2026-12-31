@@ -15,6 +15,7 @@
 // with this program; if not, see <https://www.gnu.org/licenses/>.
 
 #include "ext4_filesystem.hpp"
+#include "winfsp_setup.hpp"
 #include "debug_log.hpp"
 #include "utils.hpp"
 
@@ -196,6 +197,10 @@ NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_
         dbg("Mount: drive '%ls' is already in use", mount_point);
         return STATUS_OBJECT_NAME_COLLISION;
     }
+    if (!ext4windows::load_winfsp()) {
+        dbg("Mount: WinFsp is missing or too old");
+        return EXT4W_STATUS_WINFSP_MISSING;
+    }
 
     bdev_ = bdev;
     read_only_ = read_only;
@@ -376,7 +381,8 @@ NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_
         ext4_umount(mount_point_.c_str());
         ext4_device_unregister(device_name_.c_str());
         bdev_ = nullptr;
-        return status;
+        // The library is there but its driver is not
+        return status == STATUS_NO_SUCH_DEVICE ? EXT4W_STATUS_WINFSP_MISSING : status;
     }
     dbg("Mount: FspFileSystemCreate OK");
 

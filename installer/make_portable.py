@@ -25,9 +25,6 @@ OUTPUT_ZIP = f"{OUTPUT_NAME}.zip"
 # Files to include in the portable release
 FILES = [
     (os.path.join(BUILD_DIR, "ext4windows.exe"), "ext4windows.exe"),
-    (os.path.join(BUILD_DIR, "winfsp-x64.dll"), "winfsp-x64.dll"),
-    (os.path.join(PROJECT_ROOT, "installer", "deps", "winfsp-2.1.25156.msi"),
-     "winfsp-2.1.25156.msi"),
     (os.path.join(PROJECT_ROOT, "LICENSE"), "LICENSE"),
 ]
 
@@ -57,11 +54,11 @@ Mount ext4 Linux partitions on Windows.
 
 REQUIREMENTS:
   - Windows 10 or 11 (64-bit)
-  - WinFsp 2.1.25156 system driver, bundled in this directory
+  - WinFsp, the driver that creates the drives. It comes inside ext4windows.exe
 
 QUICK START:
-  1. Install winfsp-2.1.25156.msi if WinFsp 2.1.25156 or newer is not installed
-  2. Run ext4windows.exe (interactive menu)
+  1. Run ext4windows.exe
+  2. If it says that WinFsp is missing, press Install
 
 COMMAND LINE:
   ext4windows mount <image.img> [Z:] [--rw]
@@ -69,6 +66,7 @@ COMMAND LINE:
   ext4windows status
   ext4windows unmount Z:
   ext4windows quit
+  ext4windows install-winfsp
 
 MORE INFO:
   https://github.com/Mateuscruz19/Ext4Windows

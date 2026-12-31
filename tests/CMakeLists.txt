@@ -66,11 +66,6 @@ target_compile_definitions(test_modern_ext4 PRIVATE UNICODE _UNICODE NOMINMAX)
 
 # --- Real mounts (need WinFsp installed) ---
 
-# Copy the WinFsp DLL next to the test programs
-add_custom_target(winfsp_dll_for_tests
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_winfsp_dll}" "${CMAKE_CURRENT_BINARY_DIR}"
-)
-
 # Mounts an image as a drive and uses it through normal Windows calls
 add_executable(test_filesystem
     test_filesystem.cpp
@@ -80,7 +75,6 @@ add_executable(test_filesystem
 target_include_directories(test_filesystem PRIVATE ${TEST_INCLUDES})
 target_link_libraries(test_filesystem PRIVATE catch2_main lwext4 WinFsp::WinFsp)
 target_compile_definitions(test_filesystem PRIVATE UNICODE _UNICODE NOMINMAX)
-add_dependencies(test_filesystem winfsp_dll_for_tests)
 
 # The app and ext4w again, but with their own server, settings and no
 # Administrator prompts, so tests never touch an installed copy
@@ -91,12 +85,11 @@ foreach(app ext4w ext4windows)
     target_include_directories(${app}_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(${app}_test PRIVATE lwext4 WinFsp::WinFsp)
     target_compile_definitions(${app}_test PRIVATE UNICODE _UNICODE NOMINMAX EXT4W_TEST_INSTANCE)
-    add_dependencies(${app}_test winfsp_dll_for_tests)
 endforeach()
 target_compile_definitions(ext4w_test PRIVATE EXT4W_CLI_ONLY)
 target_link_libraries(ext4windows_test PRIVATE WebView2::WebView2)
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/ext4windows.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_SOURCE_DIR}/assets/gui.html;${CMAKE_SOURCE_DIR}/assets/ext4windows.ico")
+    "${CMAKE_SOURCE_DIR}/assets/gui.html;${CMAKE_SOURCE_DIR}/assets/ext4windows.ico;${CMAKE_BINARY_DIR}/winfsp.msi")
 
 # Tests that run those programs the way a user does
 function(add_program_test name)

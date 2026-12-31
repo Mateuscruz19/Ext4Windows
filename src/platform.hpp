@@ -27,6 +27,8 @@
 //   EXT4W_TEST_EXE         program to start in place of this one
 //   EXT4W_TEST_APPDATA     folder for the settings
 //   EXT4W_TEST_OPENED      file that lists what would have been opened
+//   EXT4W_TEST_WINFSP      folder where WinFsp would be installed
+//   EXT4W_TEST_MSIEXEC     program to run in place of the Windows Installer
 
 #include <windows.h>
 #include <shellapi.h>
@@ -103,11 +105,11 @@ inline bool is_elevated()
 #endif
 }
 
-// Windows cannot raise a running process to Administrator. This runs a hidden
-// copy of the .exe with those rights and waits for it. Returns ERROR_SUCCESS,
+// Windows cannot raise a running process to Administrator. This runs another
+// program with those rights, or a hidden copy of this one, and waits. Returns ERROR_SUCCESS,
 // ERROR_CANCELLED when the user refuses, or another Windows error.
-inline DWORD run_as_admin(const std::wstring& arguments, DWORD timeout_ms,
-                          DWORD* exit_code = nullptr)
+inline DWORD run_as_admin(const std::wstring& program, const std::wstring& arguments,
+                          DWORD timeout_ms, DWORD* exit_code = nullptr)
 {
     const wchar_t* verb = L"runas";
 #ifdef EXT4W_TEST_INSTANCE
@@ -117,12 +119,11 @@ inline DWORD run_as_admin(const std::wstring& arguments, DWORD timeout_ms,
     const std::wstring before = test_setting(L"EXT4W_TEST_ADMIN");
     SetEnvironmentVariableW(L"EXT4W_TEST_ADMIN", L"1");   // inherited by the copy
 #endif
-    const std::wstring exe = exe_path();
     SHELLEXECUTEINFOW sei = {};
     sei.cbSize = sizeof(sei);
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.lpVerb = verb;
-    sei.lpFile = exe.c_str();
+    sei.lpFile = program.c_str();
     sei.lpParameters = arguments.c_str();
     sei.nShow = SW_HIDE;
     BOOL started = ShellExecuteExW(&sei);
@@ -200,6 +201,20 @@ inline void set_autostart(bool enable)
     dbg("AutoStart: enable=%d err=%ld", enable, error);
 }
 
+// Name the user types: "ext4windows", or "ext4w" for the terminal-only build
+inline std::string program_name()
+{
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring name = path;
+    name = name.substr(name.find_last_of(L"\\/") + 1);
+    name = name.substr(0, name.rfind(L'.'));
+    std::string result;
+    for (wchar_t c : name)
+        result += c < 128 ? static_cast<char>(c) : '?';
+    return result;
+}
+
 // Start another program as Administrator, without waiting for it
 inline void start_as_admin(const wchar_t* program, const std::wstring& arguments)
 {
@@ -224,7 +239,7 @@ inline HANDLE open_device_as_admin(const std::wstring& device_path, bool read_on
                              std::to_wstring(GetCurrentProcessId()) + L" \"" + file + L"\"";
     if (!read_only)
         arguments += L" --rw";
-    DWORD error = run_as_admin(arguments, 60000);
+    DWORD error = run_as_admin(exe_path(), arguments, 60000);
     if (error != ERROR_SUCCESS) {
         dbg("open_device_as_admin: failed err=%lu", error);
         return INVALID_HANDLE_VALUE;

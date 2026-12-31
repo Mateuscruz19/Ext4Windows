@@ -750,3 +750,50 @@ TEST_CASE("the debug switch makes the server write a log", "[gui][window]")
     CHECK(wait_until([&] { return text_of(log).size() > size; }));
     CHECK(send_pipe_command("DEBUG maybe") == "ERROR Usage: DEBUG <ON|OFF>");
 }
+
+TEST_CASE("the window installs WinFsp when it is missing", "[gui][window]")
+{
+    Sandbox sandbox;
+    sandbox.write_config("language=1\n");
+    TestImage image(L"gui driver.img");
+    NoWinfsp missing(sandbox);
+    Window window;
+    CHECK(window.js("$('need').hidden") == "false");
+    CHECK(window.js("$('btn-winfsp').textContent") == "Instalar");
+
+    // Mounting without it shows the notice, not a message that goes away
+    std::string path = ext4windows::wide_to_utf8(image.path.c_str());
+    for (size_t i = 0; (i = path.find('\\', i)) != std::string::npos; i += 2)
+        path.insert(i, 1, '\\');
+    window.js("($('need').hidden=true,$('m-path').value=\"" + path + "\",deck(),act())");
+    CHECK(window.becomes("$('need').hidden", "false"));
+    CHECK(window.js("$('toast').classList.contains('show')") == "false");
+
+    window.js("$('btn-winfsp').click()");
+    CHECK(window.js("$('btn-winfsp').disabled") == "true");
+    CHECK(window.becomes("$('need').hidden", "true"));
+    CHECK(window.js("$('toast').textContent") == window.js("T.winfsp_ok[1]"));
+    CHECK(window.js("$('btn-winfsp').disabled") == "false");
+    window.js("act()");
+    CHECK(window.becomes("S.mounts.length", "1"));
+}
+
+TEST_CASE("the window says when WinFsp could not be installed", "[gui][window]")
+{
+    Sandbox sandbox;
+    sandbox.write_config("language=0\n");
+    NoWinfsp missing(sandbox, 1618, false);
+    Window window;
+    window.js("$('btn-winfsp').click()");
+    CHECK(window.becomes("$('toast').textContent", "Could not install WinFsp. Windows error: 1618"));
+    CHECK(window.js("$('need').hidden") == "false");
+    CHECK(window.js("$('btn-winfsp').disabled") == "false");
+    {
+        Setting deny(L"EXT4W_TEST_DENY_ADMIN", L"1");
+        window.js("$('btn-winfsp').click()");
+        CHECK(window.becomes("$('toast').textContent", window.js("T.winfsp_no[0]")));
+    }
+    window.js("winfspDone(true,3010)");
+    CHECK(window.js("$('toast').textContent") == window.js("T.winfsp_boot[0]"));
+    CHECK(window.js("$('need').hidden") == "true");
+}

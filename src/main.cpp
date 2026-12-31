@@ -16,7 +16,6 @@
 
 #include <windows.h>
 #include <shellapi.h>
-#include <winfsp/winfsp.h>
 
 #include "ext4_filesystem.hpp"
 #include "blockdev_file.hpp"
@@ -24,6 +23,7 @@
 #include "partition_scanner.hpp"
 #include "debug_log.hpp"
 #include "platform.hpp"
+#include "winfsp_setup.hpp"
 #include "server.hpp"
 #include "client.hpp"
 #ifndef EXT4W_CLI_ONLY
@@ -40,6 +40,7 @@
 using ext4windows::exe_path;
 using ext4windows::is_elevated;
 using ext4windows::open_device_as_admin;
+using ext4windows::program_name;
 
 // Global event used to signal the main thread to unmount and exit.
 // The Ctrl+C handler sets this event so WaitForSingleObject returns.
@@ -55,20 +56,6 @@ static BOOL WINAPI console_ctrl_handler(DWORD type)
     return FALSE;
 }
 
-// Name the user typed: "ext4windows" or "ext4w" for the terminal-only build.
-static std::string program_name()
-{
-    wchar_t path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    std::wstring name = path;
-    name = name.substr(name.find_last_of(L"\\/") + 1);
-    name = name.substr(0, name.rfind(L'.'));
-    std::string result;
-    for (wchar_t c : name)
-        result += c < 128 ? static_cast<char>(c) : '?';
-    return result;
-}
-
 static void print_usage(FILE* out)
 {
     const std::string name = program_name();
@@ -80,6 +67,7 @@ static void print_usage(FILE* out)
     fprintf(out, "  %s status [--json]\n", p);
     fprintf(out, "  %s scan [--json]          List ext4 partitions (asks for Administrator)\n", p);
     fprintf(out, "  %s quit                   Unmount everything and stop the server\n", p);
+    fprintf(out, "  %s install-winfsp         Install or repair the driver that creates the drives\n", p);
     fprintf(out, "  %s version | help\n\n", p);
     fprintf(out, "A source is an image file or a partition shown by scan, such as disk0:2.\n");
     fprintf(out, "Without a drive letter, the first free one from Z: down is used.\n");
@@ -176,6 +164,9 @@ static int mount_and_wait(struct ext4_blockdev* bdev,
             printf("  Boot Linux, let it mount this filesystem, then shut "
                    "Linux down cleanly and retry.\n");
             printf("  Read-only mounting remains available.\n");
+        } else if (status == EXT4W_STATUS_WINFSP_MISSING) {
+            printf("  Error: WinFsp, the driver that creates the drives, is missing or too old.\n");
+            printf("  To install it: %s install-winfsp\n", program_name().c_str());
         } else if (status == EXT4W_STATUS_UNSUPPORTED_RW_FEATURE) {
             printf("  Error: this filesystem uses a feature that this build "
                    "cannot safely write.\n");
@@ -401,6 +392,25 @@ static int mount_foreground(const CliArgs& args)
     return rc == 0 ? EXIT_OK : EXIT_FAILED;
 }
 
+static int do_install_winfsp()
+{
+    const DWORD error = ext4windows::install_winfsp();
+    if (error == ERROR_SUCCESS) {
+        printf("WinFsp is installed.\n");
+        return EXIT_OK;
+    }
+    if (error == ERROR_SUCCESS_REBOOT_REQUIRED) {
+        printf("WinFsp is installed. Restart Windows to finish.\n");
+        return EXIT_OK;
+    }
+    if (error == ERROR_CANCELLED) {
+        fprintf(stderr, "error: Administrator access is needed to install WinFsp\n");
+        return EXIT_NO_ADMIN;
+    }
+    fprintf(stderr, "error: could not install WinFsp (Windows error %lu)\n", error);
+    return EXIT_FAILED;
+}
+
 // Start this .exe again with other arguments, without a console, and return.
 static bool relaunch_detached(const std::wstring& arguments)
 {
@@ -482,6 +492,8 @@ int wmain(int argc, wchar_t* argv[])
         return gui_main();
     }
 #endif
+    case Command::InstallWinfsp:
+        return do_install_winfsp();
     case Command::Mount:
         if (cli.foreground)
             return mount_foreground(cli);

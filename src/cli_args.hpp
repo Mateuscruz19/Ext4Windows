@@ -34,7 +34,7 @@ enum ExitCode {
     EXIT_NO_ADMIN = 4,     // the Administrator prompt was refused
 };
 
-enum class Command { None, Mount, Unmount, Status, Scan, Quit, Help, Version };
+enum class Command { None, Mount, Unmount, Status, Scan, Quit, InstallWinfsp, Help, Version };
 
 struct CliArgs {
     Command command = Command::None;
@@ -158,6 +158,7 @@ inline CliArgs parse_cli(const std::vector<std::wstring>& args)
             else if (arg == L"status" || arg == L"list") cli.command = Command::Status;
             else if (arg == L"scan") cli.command = Command::Scan;
             else if (arg == L"quit") cli.command = Command::Quit;
+            else if (arg == L"install-winfsp") cli.command = Command::InstallWinfsp;
             else if (arg == L"help") cli.command = Command::Help;
             else if (arg == L"version") cli.command = Command::Version;
             else if (arg.find_first_of(L"\\/.") != std::wstring::npos ||
@@ -196,6 +197,7 @@ inline CliArgs parse_cli(const std::vector<std::wstring>& args)
     if (cli.all && cli.command != Command::Unmount)
         fail(L"--all only works with unmount");
     if (cli.json && (cli.foreground || cli.command == Command::Quit ||
+                     cli.command == Command::InstallWinfsp ||
                      cli.command == Command::Unmount))
         fail(L"--json works with mount, status and scan");
 

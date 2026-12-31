@@ -677,7 +677,7 @@ static std::vector<PartitionInfo> scan_with_elevation()
         "\xd0\x97\xd0\xb0\xd0\xbf\xd1\x80\xd0\xbe\xd1\x81 \xd0\xbf\xd1\x80\xd0\xb0\xd0\xb2 \xd0\x90\xd0\xb4\xd0\xbc\xd0\xb8\xd0\xbd\xd0\xb8\xd1\x81\xd1\x82\xd1\x80\xd0\xb0\xd1\x82\xd0\xbe\xd1\x80\xd0\xb0..."));
     reset_color();
 
-    DWORD error = ext4windows::run_as_admin(args, 30000);
+    DWORD error = ext4windows::run_as_admin(ext4windows::exe_path(), args, 30000);
     if (error != ERROR_SUCCESS && error != ERROR_TIMEOUT) {
         set_color(CLR_RED);
         printf("  %s\n", tr(
