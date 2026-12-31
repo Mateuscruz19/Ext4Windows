@@ -33,8 +33,9 @@ $copy = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'only-library\b
 Copy-Item $dll $copy
 
 Write-Host '--- Remove WinFsp'
-# Not -Wait: it also waits for the Explorer that the uninstaller restarts
-$remove = Start-Process msiexec.exe -PassThru -ArgumentList '/x', "`"$Build\winfsp.msi`"", '/qn', '/norestart'
+# Without the last argument Windows closes the programs that use the library,
+# and this script can be one of them
+$remove = Start-Process msiexec.exe -PassThru -ArgumentList '/x', "`"$Build\winfsp.msi`"", '/qn', '/norestart', 'MSIRESTARTMANAGERCONTROL=Disable'
 $null = $remove.Handle   # without it, ExitCode stays empty
 if (-not $remove.WaitForExit(120000)) { throw 'Removing WinFsp took too long' }
 if ($remove.ExitCode -notin 0, 3010) { throw "Could not remove WinFsp: $($remove.ExitCode)" }

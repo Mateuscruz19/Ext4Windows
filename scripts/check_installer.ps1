@@ -62,12 +62,29 @@ Assert (Test-Path 'Y:\') 'the drive is still mounted'
 $null = Invoke-Program $app 'quit'
 Wait-For { -not (Test-Server) } 'the old server stopped'
 
-Write-Host '--- Update, on a computer that lost WinFsp'
-$null = Invoke-Program msiexec.exe '/x', "`"$Build\winfsp.msi`"", '/qn', '/norestart'
+Write-Host '--- Update, on a computer with an old WinFsp that another program uses'
 $dll = "${env:ProgramFiles(x86)}\WinFsp\bin\winfsp-x64.dll"
-Assert (-not (Test-Path $dll)) 'WinFsp is gone'
+Write-Host "this script uses: $((Get-Process -Id $PID).Modules.FileName -like '*winfsp*')"
+# Without the last argument Windows closes the programs that use the library,
+# and this script can be one of them
+$quiet = '/qn', '/norestart', 'MSIRESTARTMANAGERCONTROL=Disable'
+$code = Invoke-Program msiexec.exe (@('/x', "`"$Build\winfsp.msi`"") + $quiet)
+Assert ($code -in 0, 3010) "WinFsp is removed ($code)"
+$oldWinFsp = Join-Path $env:RUNNER_TEMP 'winfsp-2.0.msi'
+Invoke-WebRequest 'https://github.com/winfsp/winfsp/releases/download/v2.0/winfsp-2.0.23075.msi' -OutFile $oldWinFsp
+Assert ((Get-AuthenticodeSignature $oldWinFsp).Status -eq 'Valid') 'the old WinFsp is signed'
+$code = Invoke-Program msiexec.exe (@('/i', "`"$oldWinFsp`"") + $quiet)
+Assert ($code -in 0, 3010) "the old WinFsp installs ($code)"
+Assert ((Get-Item $dll).VersionInfo.FileVersion -like '2.0.*') 'it is version 2.0'
+
+$load = "Add-Type -Name N -Namespace W -MemberDefinition '[DllImport(\`"kernel32\`", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibrary(string p);'; [W.N]::LoadLibrary('$dll'); Start-Sleep 400"
+$other = Start-Process powershell.exe -PassThru -ArgumentList '-NoProfile', '-Command', "`"$load`""
+Wait-For { (Get-Process -Id $other.Id).Modules.FileName -contains $dll } 'another program uses it'
+
 Assert ((Install $Setup) -eq 0) 'the new setup installs over 1.3.0'
-Assert (Test-Path $dll) 'it installed WinFsp'
+Assert (-not $other.HasExited) 'the other program is still open'
+Stop-Process $other
+Assert ((Get-Item $dll).VersionInfo.FileVersion -like '2.1.*') 'it updated WinFsp'
 $version = (Get-Item "$Build\ext4windows.exe").VersionInfo.ProductVersion
 $installed = Get-Installed
 Assert ($installed.Count -eq 1) 'Windows lists the app once'

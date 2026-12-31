@@ -477,6 +477,7 @@ TEST_CASE("without WinFsp a mount says how to install it, and then works", "[cli
     CHECK(r.out == "WinFsp is installed.\n");
     CHECK(missing.asked().rfind("/i \"", 0) == 0);
     CHECK(missing.asked().find("/passive /norestart") != std::string::npos);
+    CHECK(missing.asked().find("MSIRESTARTMANAGERCONTROL=Disable") != std::string::npos);
     CHECK(missing.used().size() > 2000000);
     CHECK(missing.used() == text_of(test_folder() + L"..\\winfsp.msi"));
     CHECK(missing.cleaned());

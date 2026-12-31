@@ -54,6 +54,8 @@ Mounting:
   not open (#6)
 - Read-only changed an image file when Linux had left work unfinished in it.
   Nothing is written to a read-only disk or image now.
+- Updating an old WinFsp closed other programs that were using it, such as
+  Explorer
 - The same image or partition could be mounted twice, which can damage it
 - As Administrator, a drive could be mounted over an existing one and hide it
 

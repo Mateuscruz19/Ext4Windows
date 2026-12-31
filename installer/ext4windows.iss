@@ -192,9 +192,11 @@ begin
   ExtractTemporaryFile('{#WinFspMsiName}');
   MsiPath := ExpandConstant('{tmp}\{#WinFspMsiName}');
 
+  // Explorer and other programs can be using an older WinFsp. Without the last
+  // argument Windows closes them. With it, it asks for a restart if needed.
   if not Exec(
     ExpandConstant('{sys}\msiexec.exe'),
-    '/i "' + MsiPath + '" /qn /norestart',
+    '/i "' + MsiPath + '" /qn /norestart MSIRESTARTMANAGERCONTROL=Disable',
     '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
   then begin
     Result := 'Windows could not start the bundled WinFsp installer.';

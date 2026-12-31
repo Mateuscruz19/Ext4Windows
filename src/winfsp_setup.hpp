@@ -127,8 +127,11 @@ inline DWORD install_winfsp()
 #ifdef EXT4W_TEST_INSTANCE
         installer = test_setting(L"EXT4W_TEST_MSIEXEC");
 #endif
+        // Explorer and other programs can be using an older WinFsp. Without the
+        // last argument the installer closes them. With it, it asks for a restart.
+        // Docs: https://learn.microsoft.com/en-us/windows/win32/msi/msirestartmanagercontrol
         const std::wstring arguments = (winfsp_ready() ? L"/fomus \"" : L"/i \"") + path +
-                                       L"\" /passive /norestart";
+                                       L"\" /passive /norestart MSIRESTARTMANAGERCONTROL=Disable";
         error = run_as_admin(installer, arguments, INFINITE, &code);
         CloseHandle(file);
     }
