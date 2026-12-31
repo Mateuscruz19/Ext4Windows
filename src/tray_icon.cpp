@@ -69,9 +69,17 @@ TrayIcon::TrayIcon(MountManager& manager)
 
     // Load our custom icon from the embedded resource (ext4windows.rc).
     // IDI_APPICON (1) is defined in the .rc file.
-    // LoadIconW with GetModuleHandleW(nullptr) loads from OUR exe,
+    // GetModuleHandleW(nullptr) makes Windows look inside OUR exe,
     // not from the system icons.
-    icon_ = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    //
+    // LoadImageW lets us ask for the small size the tray uses. LoadIconW
+    // always returns the 32 px drawing, which gets blurry when shrunk.
+    // LR_SHARED means Windows owns the icon, so we never have to free it.
+    //
+    // Docs: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadimagew
+    icon_ = static_cast<HICON>(LoadImageW(
+        GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     if (!icon_) {
         // Fallback to generic icon if resource not found (e.g. during dev)
         dbg("TrayIcon: custom icon not found, using default");
