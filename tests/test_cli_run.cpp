@@ -377,3 +377,19 @@ TEST_CASE("many images can be mounted at the same time", "[cli-run]")
     const Result r = ext4w(L"status");
     CHECK(std::count(r.out.begin(), r.out.end(), '\n') >= mounted);
 }
+
+TEST_CASE("a command right after quit starts a new server", "[cli-run]")
+{
+    Sandbox sandbox;
+    TestImage image(L"again.img");
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, SERVER_MUTEX_NAME);   // the old one, closing
+    Program mount = start(L"ext4w_test.exe", L"mount " + quoted(image), CREATE_NO_WINDOW);
+    Sleep(500);
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    CHECK(finish(mount).code == 0);
+
+    // A second server leaves the first alone
+    CHECK(run(L"ext4w_test.exe", L"--server-daemon").code == 0);
+    CHECK(has(ext4w(L"status"), "again.img"));
+}

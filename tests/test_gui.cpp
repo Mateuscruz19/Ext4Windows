@@ -138,13 +138,20 @@ TEST_CASE("the window says so when the server cannot start", "[gui]")
     CHECK(send_pipe_command("STATUS") == "ERROR Server not running");
 }
 
-// The new server sees that the old one is still closing, and gives up
-TEST_CASE("BUG: the server can start right after another one closed", "[gui][!shouldfail]")
+// A server that is closing does not answer but still holds the mutex
+TEST_CASE("the server can start right after another one closed", "[gui]")
 {
     Sandbox sandbox;
     Setting exe(L"EXT4W_TEST_EXE", test_folder() + L"ext4windows_test.exe");
-    HANDLE closing = CreateMutexW(nullptr, TRUE, SERVER_MUTEX_NAME);
-    std::thread old_server([&] { Sleep(500); CloseHandle(closing); });
+    std::promise<void> ready;
+    std::thread old_server([&] {
+        HANDLE mutex = CreateMutexW(nullptr, TRUE, SERVER_MUTEX_NAME);
+        ready.set_value();
+        Sleep(500);
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+    });
+    ready.get_future().wait();
     CHECK(ensure_server());
     old_server.join();
 }

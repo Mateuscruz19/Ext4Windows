@@ -85,6 +85,7 @@ bool start_server()
 HANDLE connect_to_server()
 {
     const ULONGLONG start = GetTickCount64();
+    bool restarted = false;
     for (;;) {
         HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0,
                                   nullptr, OPEN_EXISTING, 0, nullptr);
@@ -95,8 +96,12 @@ HANDLE connect_to_server()
         ULONGLONG waited = GetTickCount64() - start;
         if (err == ERROR_PIPE_BUSY && waited < 60000)
             WaitNamedPipeW(PIPE_NAME, 1000);
-        else if (err == ERROR_FILE_NOT_FOUND && waited < 5000)
+        else if (err == ERROR_FILE_NOT_FOUND && waited < 5000) {
+            // It was closing when we looked, and now it is gone
+            if (!restarted && !is_server_running())
+                restarted = start_server();
             Sleep(50);
+        }
         else {
             dbg("connect_to_server: err=%lu", err);
             return INVALID_HANDLE_VALUE;

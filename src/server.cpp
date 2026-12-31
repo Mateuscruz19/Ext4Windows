@@ -742,6 +742,20 @@ static void pipe_server_thread(MountManager& manager)
     dbg("Pipe server thread exiting");
 }
 
+// Another server holds the mutex. If it answers, it is running and we are not
+// needed. If it does not, it is starting or closing: wait to see which.
+static bool wait_for_old_server(HANDLE mutex)
+{
+    for (int i = 0; i < 200; i++) {   // 10 seconds
+        if (WaitNamedPipeW(PIPE_NAME, 1) || GetLastError() != ERROR_FILE_NOT_FOUND)
+            return false;
+        const DWORD result = WaitForSingleObject(mutex, 50);
+        if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED)
+            return true;   // it is gone and the mutex is ours
+    }
+    return false;
+}
+
 // --- Server Entry Point ---
 
 int run_server()
@@ -764,7 +778,7 @@ int run_server()
     // Docs: https://learn.microsoft.com/en-us/windows/win32/api/
     //       synchapi/nf-synchapi-createmutexw
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, SERVER_MUTEX_NAME);
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (GetLastError() == ERROR_ALREADY_EXISTS && !wait_for_old_server(hMutex)) {
         // Another server is already running — exit silently.
         if (hMutex) CloseHandle(hMutex);
         dbg("Server already running, exiting");
