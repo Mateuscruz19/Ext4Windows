@@ -392,3 +392,18 @@ TEST_CASE("a command right after quit starts a new server", "[cli-run]")
     CHECK(run(L"ext4w_test.exe", L"--server-daemon").code == 0);
     CHECK(has(ext4w(L"status"), "again.img"));
 }
+
+// An old Visual C++ library on the computer crashed the program (issue 7)
+TEST_CASE("the programs need no Visual C++ library", "[cli-run]")
+{
+    for (const wchar_t* program : { L"ext4w_test.exe", L"ext4windows_test.exe" }) {
+        std::string exe = text_of(test_folder() + program);
+        REQUIRE(exe.size() > 100000);
+        for (char& c : exe)
+            c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        CHECK(exe.find("kernel32.dll") != std::string::npos);   // this is how a library appears
+        CHECK(exe.find("msvcp140") == std::string::npos);
+        CHECK(exe.find("vcruntime140") == std::string::npos);
+        CHECK(exe.find("ucrtbase") == std::string::npos);
+    }
+}

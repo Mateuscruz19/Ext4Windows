@@ -11,6 +11,12 @@ add_compile_definitions(EXT4W_VERSION="${EXT4W_RELEASE_VERSION}")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Put the Visual C++ library inside the .exe. An older copy of it on the
+# computer crashes programs made with a newer compiler.
+#
+# Docs: https://cmake.org/cmake/help/latest/variable/CMAKE_MSVC_RUNTIME_LIBRARY.html
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # WinFsp
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 find_package(WinFsp REQUIRED)
