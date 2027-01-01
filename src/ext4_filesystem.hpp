@@ -99,6 +99,9 @@ private:
         PVOID FileContext, PWSTR Pattern, PWSTR Marker,
         PVOID Buffer, ULONG Length, PULONG PBytesTransferred);
 
+    static NTSTATUS NTAPI OnGetDirInfoByName(FSP_FILE_SYSTEM* FileSystem,
+        PVOID FileContext, PWSTR FileName, FSP_FSCTL_DIR_INFO* DirInfo);
+
     static NTSTATUS NTAPI OnGetFileInfo(FSP_FILE_SYSTEM* FileSystem,
         PVOID FileContext, FSP_FSCTL_FILE_INFO* FileInfo);
 

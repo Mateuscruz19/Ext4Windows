@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <map>
+#include <chrono>
 #include <random>
 #include <filesystem>
 #include <memory>
@@ -789,6 +790,52 @@ TEST_CASE("the journal of an earlier mount is never replayed", "[fs]")
     CHECK(list(d.root).size() == 31);   // and "lost+found"
     for (int i = 0; i < 10; i++)
         CHECK(read_file(d / (L"later" + std::to_wstring(i))) == "text");
+}
+
+// Windows and the antivirus ask for one file by its name all the time. Listing
+// the whole folder to answer made big folders slower with every new file.
+TEST_CASE("one file is found without listing its folder", "[fs]")
+{
+    TestImage image(L"find.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(CreateDirectoryW((d / L"big").c_str(), nullptr));
+    for (int i = 0; i < 1000; i++)
+        REQUIRE(write_file(d / (L"big\\" + std::to_wstring(i)), "text"));
+
+    WIN32_FIND_DATAW data = {};
+    auto find = [&](const wchar_t* name) {
+        const HANDLE h = FindFirstFileW((d / name).c_str(), &data);
+        if (h == INVALID_HANDLE_VALUE)
+            return false;
+        FindClose(h);
+        return true;
+    };
+
+    REQUIRE(find(L"big\\7"));
+    CHECK(std::wstring(data.cFileName) == L"7");
+    CHECK(data.nFileSizeLow == 4);
+    REQUIRE(find(L"big"));
+    CHECK((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    const bool found = find(L"big\\missing");
+    const DWORD error = GetLastError();   // before Catch2 writes anything
+    CHECK_FALSE(found);
+    CHECK(error == ERROR_FILE_NOT_FOUND);
+    REQUIRE(find(L"big\\99?"));   // a pattern still goes through the list
+    CHECK(std::wstring(data.cFileName) == L"99");
+
+    // 200 questions must take less time than listing the folder 20 times
+    auto now = [] { return std::chrono::steady_clock::now(); };
+    auto start = now();
+    for (int i = 0; i < 4; i++)
+        REQUIRE(list(d / L"big").size() == 1000);
+    const auto one_list = (now() - start) / 4;
+    start = now();
+    for (int i = 0; i < 200; i++)
+        REQUIRE(find((L"big\\" + std::to_wstring(i)).c_str()));
+    const auto questions = now() - start;
+    INFO("one list: " << one_list.count() / 1000 << " us, 200 questions: " << questions.count() / 1000 << " us");
+    CHECK(questions < one_list * 20);
 }
 
 TEST_CASE("a full disk says so and keeps working", "[fs]")

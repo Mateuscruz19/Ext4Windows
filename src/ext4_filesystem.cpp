@@ -327,6 +327,7 @@ Ext4FileSystem::Ext4FileSystem()
     iface_.Read = &Ext4FileSystem::OnRead;
     iface_.Write = &Ext4FileSystem::OnWrite;
     iface_.ReadDirectory = &Ext4FileSystem::OnReadDirectory;
+    iface_.GetDirInfoByName = &Ext4FileSystem::OnGetDirInfoByName;
     iface_.GetFileInfo = &Ext4FileSystem::OnGetFileInfo;
     iface_.SetBasicInfo = &Ext4FileSystem::OnSetBasicInfo;
     iface_.SetFileSize = &Ext4FileSystem::OnSetFileSize;
@@ -520,6 +521,7 @@ NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_
     volume_params.UnicodeOnDisk = TRUE;
     volume_params.PersistentAcls = TRUE;
     volume_params.ReparsePoints = TRUE;   // symbolic links
+    volume_params.PassQueryDirectoryFileName = TRUE;   // see OnGetDirInfoByName
     volume_params.ReadOnlyVolume = read_only ? TRUE : FALSE;
     // Removed PostCleanupWhenModifiedOnly and PostDispositionWhenNecessaryOnly
     // as they caused duplicate OnClose calls from WinFsp internal threads.
@@ -1267,6 +1269,35 @@ NTSTATUS NTAPI Ext4FileSystem::OnReadDirectory(FSP_FILE_SYSTEM* FileSystem,
         return status;
     FspFileSystemReadDirectoryBuffer(&ctx->listing, Marker, Buffer, Length,
                                      PBytesTransferred);
+    return STATUS_SUCCESS;
+}
+
+// Windows asks for one file of a folder by its name. Without this, WinFsp
+// would list the whole folder and look for the name in the list.
+// The caller gives room for a name of 255 characters after DirInfo.
+NTSTATUS NTAPI Ext4FileSystem::OnGetDirInfoByName(FSP_FILE_SYSTEM* FileSystem,
+    PVOID FileContext, PWSTR FileName, FSP_FSCTL_DIR_INFO* DirInfo)
+{
+    auto* self = GetSelf(FileSystem);
+    std::lock_guard<std::mutex> lock(Ext4FileSystem::global_ext4_mutex());
+    auto* ctx = static_cast<Ext4FileContext*>(FileContext);
+    if (!ctx || !ctx->is_directory)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    const size_t length = wcslen(FileName);
+    if (length > 255)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    std::wstring path = ctx->path;
+    if (path.empty() || path.back() != L'\\')
+        path += L'\\';
+    path += FileName;
+
+    NTSTATUS status = self->FillFileInfo(self->ToExt4Path(path.c_str()).c_str(), &DirInfo->FileInfo);
+    if (!NT_SUCCESS(status))
+        return status;
+    DirInfo->Size = static_cast<UINT16>(
+        offsetof(FSP_FSCTL_DIR_INFO, FileNameBuf) + length * sizeof(WCHAR));
+    std::memcpy(DirInfo->FileNameBuf, FileName, length * sizeof(WCHAR));
     return STATUS_SUCCESS;
 }
 
