@@ -268,8 +268,11 @@ def big_folder(disk, stable, rng):
     folder = Path(disk.mount(write=True), "big")
     folder.mkdir()
     names = [f"{i}-" + "y" * rng.randint(180, 240) for i in range(7000)]
-    for name in names:
+    started = time.time()
+    for number, name in enumerate(names, 1):
         (folder / name).touch()
+        if number % 1000 == 0:
+            print(f"  {number} files, {(time.time() - started):.1f} s", flush=True)
         expected["big/" + name] = sha(b"")
     disk.unmount()
     disk.must_be_clean(when)

@@ -760,6 +760,37 @@ TEST_CASE("replaying the journal does not damage files written later", "[fs]")
     }
 }
 
+// Each time a disk is mounted, its journal is written from the beginning, over
+// the records of the time before. What is left of those must not be replayed.
+TEST_CASE("the journal of an earlier mount is never replayed", "[fs]")
+{
+    TestImage image(L"sessions.img");
+    auto write = [](const Drive& d, const wchar_t* name, int count) {
+        for (int i = 0; i < count; i++)
+            REQUIRE(write_file(d / (name + std::to_wstring(i)), "text"));
+    };
+    REQUIRE(Drive(image, false).status == STATUS_SUCCESS);   // a new disk counts differently
+    {
+        Drive d(image, false);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        write(d, L"first", 20);
+    }
+    std::vector<char> crashed;
+    {
+        Drive d(image, false);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        write(d, L"later", 10);    // the same steps, but only half of them
+        crashed = image.bytes();   // the computer stops here
+    }
+    image.poke(0, crashed.data(), crashed.size());
+
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(list(d.root).size() == 31);   // and "lost+found"
+    for (int i = 0; i < 10; i++)
+        CHECK(read_file(d / (L"later" + std::to_wstring(i))) == "text");
+}
+
 TEST_CASE("a full disk says so and keeps working", "[fs]")
 {
     TestImage image(L"full.img");

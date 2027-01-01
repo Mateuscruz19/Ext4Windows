@@ -23,6 +23,10 @@ app in the middle and has Linux check the disk.
 
 - After a crash or a power cut while writing, recovering the disk could put old
   data inside files saved before it.
+- After a crash, the disk could also go back to records of an earlier mount, and
+  new files disappeared.
+- Allowing writes on a disk of 2 TB took minutes, because the app prepared all of
+  it at once. It now prepares each part when it is used.
 - A new empty folder could be unreadable in Linux, which reported a wrong
   checksum.
 - A folder with thousands of long names became slow, and Linux reported errors

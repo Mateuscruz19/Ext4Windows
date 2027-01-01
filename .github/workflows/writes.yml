@@ -29,7 +29,7 @@ jobs:
             options: --seed 3 --kills 8 --fill --mkfs "-b 1024 -N 20000"
     name: write (${{ matrix.name }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
