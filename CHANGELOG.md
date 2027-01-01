@@ -5,7 +5,13 @@ All notable changes to Ext4Windows will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.0] - Unreleased
+## [2.1.0] - 2027-01-01
+
+The app now updates itself, recovers better from a crash while writing, and is
+faster with big folders and big disks.
+
+To come from 2.0.0, download the setup below and run it. After that, use the
+Update button.
 
 ### Added
 
