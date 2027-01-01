@@ -907,6 +907,12 @@ NTSTATUS NTAPI Ext4FileSystem::OnGetSecurityByName(FSP_FILE_SYSTEM* FileSystem,
     return STATUS_SUCCESS;
 }
 
+// What Windows is told when something could not be written
+static NTSTATUS write_error(int rc)
+{
+    return rc == ENOSPC ? STATUS_DISK_FULL : STATUS_UNSUCCESSFUL;
+}
+
 NTSTATUS NTAPI Ext4FileSystem::OnCreate(FSP_FILE_SYSTEM* FileSystem,
     PWSTR FileName, UINT32 CreateOptions, UINT32 GrantedAccess,
     UINT32 FileAttributes, PSECURITY_DESCRIPTOR SecurityDescriptor,
@@ -936,7 +942,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnCreate(FSP_FILE_SYSTEM* FileSystem,
         // Create directory on the ext4 filesystem
         int rc = ext4_dir_mk(path.c_str());
         if (rc != EOK)
-            return STATUS_UNSUCCESSFUL;
+            return write_error(rc);
     } else {
         // Create file by opening in "wb" mode (truncate/create)
         ext4_file f;
@@ -944,7 +950,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnCreate(FSP_FILE_SYSTEM* FileSystem,
 
         int rc = ext4_fopen(&f, path.c_str(), "wb");
         if (rc != EOK)
-            return STATUS_UNSUCCESSFUL;
+            return write_error(rc);
         ext4_fclose(&f);
     }
 
@@ -1158,7 +1164,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnWrite(FSP_FILE_SYSTEM* FileSystem,
         dbg("Write: fseek failed rc=%d file_size=%llu offset=%llu",
             rc, file_size, write_offset);
         ext4_fclose(&f);
-        return STATUS_UNSUCCESSFUL;
+        return write_error(rc);
     }
 
     size_t bytes_written = 0;
@@ -1168,7 +1174,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnWrite(FSP_FILE_SYSTEM* FileSystem,
     if (rc != EOK || bytes_written != write_length) {
         dbg("Write: fwrite failed rc=%d requested=%lu written=%zu",
             rc, write_length, bytes_written);
-        return STATUS_UNSUCCESSFUL;
+        return write_error(rc);
     }
 
     *PBytesTransferred = static_cast<ULONG>(bytes_written);
@@ -1210,7 +1216,26 @@ NTSTATUS NTAPI Ext4FileSystem::OnReadDirectory(FSP_FILE_SYSTEM* FileSystem,
         &ctx->listing, Marker == nullptr, &status) != FALSE;
     const ext4_direntry* entry;
 
-    while (fill && (entry = ext4_dir_entry_next(&d)) != nullptr) {
+    // Adds one line to the list
+    auto add = [&](const wchar_t* name, const std::string& path) {
+        union {
+            UINT8 bytes[sizeof(FSP_FSCTL_DIR_INFO) + 256 * sizeof(WCHAR)];
+            FSP_FSCTL_DIR_INFO info;
+        } line;
+        std::memset(&line, 0, sizeof(line));
+        line.info.Size = static_cast<UINT16>(
+            offsetof(FSP_FSCTL_DIR_INFO, FileNameBuf) + wcslen(name) * sizeof(WCHAR));
+        self->FillFileInfo(path.c_str(), &line.info.FileInfo);
+        wcscpy_s(line.info.FileNameBuf, 256, name);
+        return FspFileSystemFillDirectoryBuffer(&ctx->listing, &line.info, &status) != FALSE;
+    };
+
+    // Windows expects "." (the folder itself) and ".." (the one above) in every
+    // folder but the root. Without them an empty folder answers "file not found".
+    if (fill && dir_path != self->mount_point_ && add(L".", dir_path))
+        add(L"..", parent_path_for(dir_path, self->mount_point_));
+
+    while (fill && NT_SUCCESS(status) && (entry = ext4_dir_entry_next(&d)) != nullptr) {
         // Skip . and ..
         if (entry->name_length == 1 && entry->name[0] == '.')
             continue;
@@ -1231,26 +1256,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnReadDirectory(FSP_FILE_SYSTEM* FileSystem,
             entry_path += '/';
         entry_path += name_buf;
 
-        // Get file info
-        FSP_FSCTL_FILE_INFO file_info;
-        std::memset(&file_info, 0, sizeof(file_info));
-        self->FillFileInfo(entry_path.c_str(), &file_info);
-
-        // Build dir info entry
-        union {
-            UINT8 bytes[sizeof(FSP_FSCTL_DIR_INFO) + 256 * sizeof(WCHAR)];
-            FSP_FSCTL_DIR_INFO info;
-        } dir_info_buf;
-
-        std::memset(&dir_info_buf, 0, sizeof(dir_info_buf));
-        dir_info_buf.info.Size = static_cast<UINT16>(
-            offsetof(FSP_FSCTL_DIR_INFO, FileNameBuf) +
-            wcslen(wide_name) * sizeof(WCHAR));
-        dir_info_buf.info.FileInfo = file_info;
-        wcscpy_s(dir_info_buf.info.FileNameBuf, 256, wide_name);
-
-        if (!FspFileSystemFillDirectoryBuffer(&ctx->listing, &dir_info_buf.info,
-                                              &status))
+        if (!add(wide_name, entry_path))
             break;
     }
     if (fill)
@@ -1362,7 +1368,7 @@ NTSTATUS NTAPI Ext4FileSystem::OnSetFileSize(FSP_FILE_SYSTEM* FileSystem,
 
     if (rc != EOK) {
         dbg("SetFileSize: ext4_ftruncate failed rc=%d", rc);
-        return STATUS_UNSUCCESSFUL;
+        return write_error(rc);
     }
 
     set_modified_timestamps(path.c_str());

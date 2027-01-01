@@ -1,0 +1,106 @@
+name: Writes
+
+# Writes heavily to virtual disks, kills the app in the middle and lets
+# Linux's own checker and driver judge the result. See scripts/check_writes.py.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  write:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: common
+            size: 4GB
+            sector: 512
+            options: --seed 1 --kills 12
+          - name: huge-4k-sectors
+            size: 2TB
+            sector: 4096
+            options: --seed 2 --kills 6
+          - name: small-blocks-full
+            size: 600MB
+            sector: 512
+            options: --seed 3 --kills 8 --fill --mkfs "-b 1024 -N 20000"
+    name: write (${{ matrix.name }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install WinFsp
+        shell: pwsh
+        run: ./scripts/install-winfsp.ps1 -Install
+
+      - name: Install the ext4 tools of Linux
+        shell: pwsh
+        run: C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed e2fsprogs
+
+      - name: Build
+        run: |
+          cmake -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -B build -S .
+          cmake --build build --target ext4w_test
+
+      - name: Write, kill and check
+        shell: pwsh
+        run: |
+          $number = ./scripts/make_test_disk.ps1 -Path "$PWD\disk.vhdx" -Size ${{ matrix.size }} -SectorSize ${{ matrix.sector }}
+          # These tools see disk 0 as /dev/sda, disk 1 as /dev/sdb...
+          $device = "/dev/sd$([char](97 + $number))1"
+          $env:PATH += ';C:\msys64\usr\bin;C:\msys64\usr\sbin'
+          python scripts/check_writes.py build/tests "disk${number}:1" $device --linux C:/msys64/usr/bin/env.exe --manifest files.json ${{ matrix.options }}
+          $code = $LASTEXITCODE
+          Dismount-DiskImage "$PWD\disk.vhdx" | Out-Null
+          exit $code
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: disk-${{ matrix.name }}
+          path: |
+            disk.vhdx
+            files.json
+          retention-days: 3
+
+  read:
+    needs: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: common, sector: 512 }
+          - { name: huge-4k-sectors, sector: 4096 }
+          - { name: small-blocks-full, sector: 512 }
+    name: read in Linux (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: disk-${{ matrix.name }}
+      - name: Compare every file with the ext4 driver of Linux
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-utils >/dev/null
+          # -S: the empty parts take no space
+          qemu-img convert -S 4k -O raw disk.vhdx disk.raw
+          device=$(sudo losetup --find --show --partscan --sector-size ${{ matrix.sector }} disk.raw)
+          sudo mkdir -p /mnt/disk
+          sudo mount -t ext4 -o errors=remount-ro "${device}p1" /mnt/disk
+          sudo python3 scripts/check_writes.py --compare files.json /mnt/disk
+          echo written by Linux | sudo tee /mnt/disk/linux.txt
+          sudo umount /mnt/disk
+          sudo e2fsck -f -n "${device}p1"
+          if sudo dmesg | grep -i "EXT4-fs error"; then exit 1; fi

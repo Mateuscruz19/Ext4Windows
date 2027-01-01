@@ -22,6 +22,8 @@
 #include "ext4_filesystem.hpp"
 
 #include <algorithm>
+#include <map>
+#include <random>
 #include <filesystem>
 #include <memory>
 #include <set>
@@ -697,6 +699,97 @@ TEST_CASE("a link with a block of attributes opens but is not deleted", "[fs][li
 
 // After a power cut, or while Linux still uses the disk, the last changes are
 // only in the journal. Reading needs them, but read-only must not write them.
+// Programs such as Python's rmtree got "file not found" from an empty folder
+TEST_CASE("an empty folder can be listed", "[fs]")
+{
+    TestImage image(L"empty.img");
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    REQUIRE(CreateDirectoryW((d / L"empty").c_str(), nullptr));
+
+    WIN32_FIND_DATAW found = {};
+    HANDLE h = FindFirstFileW((d / L"empty\\*").c_str(), &found);
+    REQUIRE(h != INVALID_HANDLE_VALUE);
+    CHECK(std::wstring(found.cFileName) == L".");
+    CHECK((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    REQUIRE(FindNextFileW(h, &found));
+    CHECK(std::wstring(found.cFileName) == L"..");
+    CHECK_FALSE(FindNextFileW(h, &found));
+    FindClose(h);
+}
+
+// The journal keeps copies of blocks that describe files. When such a block is
+// freed and used again for the content of a file, a replay after a crash must
+// not put the old copy back.
+TEST_CASE("replaying the journal does not damage files written later", "[fs]")
+{
+    TestImage image(L"replay.img");
+    std::map<std::wstring, std::string> files;   // what the disk must have
+    std::mt19937 random(1);                      // the same numbers every time
+    auto upto = [&](size_t n) { return static_cast<size_t>(random()) % n; };
+
+    auto damaged = [&](const std::vector<char>& disk) {
+        TestImage copy(L"replayed.img");
+        copy.poke(0, disk.data(), disk.size());
+        Drive d(copy, false);   // replays the journal
+        REQUIRE(d.status == STATUS_SUCCESS);
+        int count = 0;
+        for (const auto& [name, content] : files)
+            count += read_file(d / name) != content;
+        return count;
+    };
+
+    Drive d(image, false);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    for (int i = 1; i <= 1200; i++) {
+        // Adding to one of several files in turn leaves them in many pieces.
+        // The list of the pieces then needs a block of its own.
+        const std::wstring name = L"file" + std::to_wstring(upto(40));
+        if (upto(5) == 0) {
+            files.erase(name);
+            DeleteFileW((d / name).c_str());
+        } else {
+            const std::string more(1 + upto(40'000), static_cast<char>('a' + upto(26)));
+            REQUIRE(write_file(d / name, more, OPEN_ALWAYS));
+            files[name] += more;
+        }
+        if (i % 200 == 0) {
+            CAPTURE(i);
+            CHECK(damaged(image.bytes()) == 0);   // as if the computer stopped here
+        }
+    }
+}
+
+TEST_CASE("a full disk says so and keeps working", "[fs]")
+{
+    TestImage image(L"full.img");
+    const std::string big(1024 * 1024, 'b');
+    {
+        Drive d(image, false);
+        REQUIRE(d.status == STATUS_SUCCESS);
+        REQUIRE(write_file(d / L"before.txt", "before"));
+        int count = 0;
+        while (count < 100 && write_file(d / (L"big" + std::to_wstring(count)), big))
+            count++;
+        CHECK(GetLastError() == ERROR_DISK_FULL);
+        CHECK(count > 10);
+        CHECK(count < 32);
+
+        // With space again, a new file reaches the disk without waiting for
+        // the drive to be unmounted
+        REQUIRE(DeleteFileW((d / L"big0").c_str()));
+        REQUIRE(write_file(d / L"after.txt", "written after the disk was full"));
+        const std::vector<char> disk = image.bytes();
+        const std::string text = "written after the disk was full";
+        CHECK(std::search(disk.begin(), disk.end(), text.begin(), text.end()) != disk.end());
+    }
+    Drive d(image, true);
+    REQUIRE(d.status == STATUS_SUCCESS);
+    CHECK(read_file(d / L"before.txt") == "before");
+    CHECK(read_file(d / L"big1") == big);
+    CHECK(read_file(d / L"after.txt") == "written after the disk was full");
+}
+
 TEST_CASE("read-only shows what is in the journal and writes nothing", "[fs]")
 {
     TestImage image(L"journal.img", [] { img_write("/img/old.txt", "old"); });

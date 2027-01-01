@@ -16,6 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The app looks for a new version once a day, not only when it opens. Clicking
   the notice opens the window.
 
+### Fixed
+
+These were found by a new test that writes heavily to virtual disks, kills the
+app in the middle and has Linux check the disk.
+
+- After a crash or a power cut while writing, recovering the disk could put old
+  data inside files saved before it.
+- A new empty folder could be unreadable in Linux, which reported a wrong
+  checksum.
+- A folder with thousands of long names became slow, and Linux reported errors
+  in it.
+- A full disk was reported as "access denied", and could leave a damaged entry.
+  Files written after that stayed in memory until the drive was unmounted.
+- Some programs got "file not found" when listing an empty folder.
+
 ## [2.0.0] - 2026-12-31
 
 A new window, a new command line, and one file that runs without installing
