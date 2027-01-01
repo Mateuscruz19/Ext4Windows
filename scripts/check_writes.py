@@ -351,6 +351,9 @@ def interrupted(disk, model, stable, number, rng):
         if code > 1:
             fail(f"{when}: e2fsck could not repair it alone (code {code})\n" + "\n".join(text.splitlines()[:25]))
             disk.run_linux("e2fsck", "-f", "-y")
+        # e2fsck goes on without the journal and often manages, so its code is not enough
+        if "corrupt" in text or "aborted" in text or "recovering journal" not in text:
+            fail(f"{when}: the journal was not used\n" + "\n".join(text.splitlines()[:5]))
     else:
         try:
             disk.mount(write=True)

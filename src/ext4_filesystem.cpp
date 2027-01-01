@@ -481,12 +481,23 @@ NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_
     }
     dbg("Mount: ext4_mount OK");
 
+    // Without its journal, a crash in the middle of a write could damage the
+    // disk. Linux can repair the journal.
+    auto refuse_writing = [&] {
+        ext4_umount(mount_point_.c_str());
+        ext4_device_unregister(device_name_.c_str());
+        bdev_ = nullptr;
+        return EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED;
+    };
+
     // Journal recovery: replay any pending transactions from a previous
     // unclean shutdown (e.g. power loss, crash). This is safe to call even
     // if the filesystem has no journal — lwext4 simply returns EOK.
     rc = ext4_recover(mount_point_.c_str());
     if (rc != EOK && rc != ENOTSUP) {
-        dbg("Mount: ext4_recover failed rc=%d (non-fatal)", rc);
+        dbg("Mount: ext4_recover failed rc=%d", rc);
+        if (!read_only)
+            return refuse_writing();
     } else {
         dbg("Mount: ext4_recover OK");
     }
@@ -497,7 +508,8 @@ NTSTATUS Ext4FileSystem::Mount(struct ext4_blockdev* bdev, const wchar_t* mount_
     if (!read_only) {
         rc = ext4_journal_start(mount_point_.c_str());
         if (rc != EOK) {
-            dbg("Mount: ext4_journal_start failed rc=%d (non-fatal)", rc);
+            dbg("Mount: ext4_journal_start failed rc=%d", rc);
+            return refuse_writing();
         } else {
             dbg("Mount: ext4_journal_start OK");
         }

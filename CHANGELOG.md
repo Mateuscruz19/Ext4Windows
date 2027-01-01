@@ -23,6 +23,9 @@ app in the middle and has Linux check the disk.
 
 - After a crash or a power cut while writing, recovering the disk could put old
   data inside files saved before it.
+- On disks with checksums, which Linux creates by default, the journal had wrong
+  ones. After a crash, neither Linux nor the app could use it to repair the disk.
+- A disk whose journal cannot be read no longer mounts with writing allowed.
 - After a crash, the disk could also go back to records of an earlier mount, and
   new files disappeared.
 - Allowing writes on a disk of 2 TB took minutes, because the app prepared all of

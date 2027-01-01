@@ -21,6 +21,10 @@
 #include "blockdev_partition.hpp"
 #include "ext4_filesystem.hpp"
 
+extern "C" {
+#include "ext4_crc32.h"
+}
+
 #include <algorithm>
 #include <map>
 #include <chrono>
@@ -719,24 +723,153 @@ TEST_CASE("an empty folder can be listed", "[fs]")
     FindClose(h);
 }
 
+namespace {
+
+uint32_t big_endian(const char* at)
+{
+    uint32_t value;
+    std::memcpy(&value, at, 4);
+    return _byteswap_ulong(value);
+}
+
+void big_endian(char* at, uint32_t value)
+{
+    value = _byteswap_ulong(value);
+    std::memcpy(at, &value, 4);
+}
+
+// The checksum of a block whose own 4 bytes of checksum count as zero
+uint32_t checksum_without(uint32_t seed, std::vector<char> block, size_t at)
+{
+    std::memset(&block[at], 0, 4);
+    return ext4_crc32c(seed, block.data(), static_cast<uint32_t>(block.size()));
+}
+
+// Linux puts checksums in the journal of any disk that has them elsewhere.
+// It does so when it mounts the disk, which lwext4 never does by itself.
+// Returns where each block of the journal is in the image, in bytes.
+std::vector<size_t> add_journal_checksums(const TestImage& image)
+{
+    std::vector<size_t> blocks;
+    image.edit([&] {
+        ext4_sblock* sb = nullptr;
+        REQUIRE(ext4_get_sblock("/img/", &sb) == EOK);
+        auto* fs = reinterpret_cast<ext4_fs*>(reinterpret_cast<char*>(sb) - offsetof(ext4_fs, sb));
+        ext4_inode_ref journal;
+        REQUIRE(ext4_fs_get_inode_ref(fs, 8, &journal) == EOK);   // always inode 8
+        const size_t size = ext4_sb_get_block_size(sb);
+        for (uint32_t i = 0; i < ext4_inode_get_size(sb, journal.inode) / size; i++) {
+            ext4_fsblk_t block = 0;
+            REQUIRE(ext4_fs_get_inode_dblk_idx(&journal, i, &block, false) == EOK);
+            blocks.push_back(static_cast<size_t>(block) * size);
+        }
+        ext4_fs_put_inode_ref(&journal);
+    });
+    std::vector<char> disk = image.bytes();
+    char* sb = &disk[blocks[0]];
+    REQUIRE(big_endian(sb) == 0xC03B3998);
+    big_endian(sb + 40, 0x12);   // 64 bit block numbers, checksums version 3
+    sb[80] = 4;                  // crc32c
+    big_endian(sb + 252, 0);
+    big_endian(sb + 252, ext4_crc32c(~0u, sb, 1024));
+    image.poke(static_cast<long>(blocks[0]), sb, 1024);
+    return blocks;
+}
+
+// Reads the journal as Linux does and refuses what Linux would refuse.
+// Returns the newest copy of each block it holds.
+// Docs: https://www.kernel.org/doc/html/latest/filesystems/ext4/journal.html
+std::map<uint64_t, std::vector<char>> read_journal(
+    const std::vector<char>& disk, const std::vector<size_t>& journal)
+{
+    const char* sb = &disk[journal[0]];
+    const uint32_t size = big_endian(sb + 12), length = big_endian(sb + 16), first = big_endian(sb + 20);
+    uint32_t id = big_endian(sb + 24), at = big_endian(sb + 28);
+    const uint32_t seed = ext4_crc32c(~0u, sb + 48, 16);
+    auto block = [&](uint32_t n) {
+        const char* start = &disk[journal[n]];
+        return std::vector<char>(start, start + size);
+    };
+    auto next = [&] { at = at + 1 < length ? at + 1 : first; };
+
+    std::map<uint64_t, std::vector<char>> newest;
+    std::map<uint64_t, std::vector<char>> waiting;   // no commit block yet
+    while (at != 0) {
+        const std::vector<char> b = block(at);
+        if (big_endian(&b[0]) != 0xC03B3998 || big_endian(&b[8]) != id)
+            break;
+        const uint32_t type = big_endian(&b[4]);
+        if (type == 2) {   // the transaction is complete
+            REQUIRE(big_endian(&b[16]) == checksum_without(seed, b, 16));
+            for (auto& [number, data] : waiting)
+                newest[number] = data;
+            waiting.clear();
+            id++;
+        } else {
+            REQUIRE(big_endian(&b[size - 4]) == checksum_without(seed, b, size - 4));
+        }
+        if (type == 5) {   // these blocks must not come back
+            for (size_t i = 16; i < big_endian(&b[12]); i += 8)
+                newest.erase(uint64_t(big_endian(&b[i])) << 32 | big_endian(&b[i + 4]));
+        }
+        uint32_t flags = type == 1 ? 0 : 8;
+        for (size_t tag = 12; !(flags & 8); tag += flags & 2 ? 16 : 32) {
+            flags = big_endian(&b[tag + 4]);
+            next();
+            std::vector<char> data = block(at);
+            char id_bytes[4];
+            big_endian(id_bytes, id);
+            REQUIRE(big_endian(&b[tag + 12]) ==
+                    ext4_crc32c(ext4_crc32c(seed, id_bytes, 4), data.data(), size));
+            if (flags & 1)     // the block began like a journal block
+                big_endian(&data[0], 0xC03B3998);
+            waiting[uint64_t(big_endian(&b[tag + 8])) << 32 | big_endian(&b[tag])] = data;
+        }
+        next();
+    }
+    return newest;
+}
+
+} // namespace
+
 // The journal keeps copies of blocks that describe files. When such a block is
 // freed and used again for the content of a file, a replay after a crash must
 // not put the old copy back.
 TEST_CASE("replaying the journal does not damage files written later", "[fs]")
 {
     TestImage image(L"replay.img");
+    const bool checksums = GENERATE(false, true);
+    const auto journal = checksums ? add_journal_checksums(image) : std::vector<size_t>();
     std::map<std::wstring, std::string> files;   // what the disk must have
     std::mt19937 random(1);                      // the same numbers every time
     auto upto = [&](size_t n) { return static_cast<size_t>(random()) % n; };
 
-    auto damaged = [&](const std::vector<char>& disk) {
+    const std::vector<char> empty = image.bytes();
+    size_t replayed = 0;
+    auto damaged = [&](std::vector<char> disk) {
+        if (checksums) {
+            // Undo what the journal has a copy of, as if only the copy had
+            // reached the disk.
+            const auto copies = read_journal(disk, journal);
+            const uint32_t size = big_endian(&disk[journal[0] + 12]);
+            for (const auto& [number, data] : copies)
+                if (number != 0)   // says that there is a journal to replay
+                    std::memcpy(&disk[size_t(number) * size], &empty[size_t(number) * size], size);
+            replayed += copies.size();
+        }
         TestImage copy(L"replayed.img");
         copy.poke(0, disk.data(), disk.size());
-        Drive d(copy, false);   // replays the journal
-        REQUIRE(d.status == STATUS_SUCCESS);
         int count = 0;
-        for (const auto& [name, content] : files)
-            count += read_file(d / name) != content;
+        for (const bool read_only : { true, false }) {   // the journal is replayed in both
+            Drive d(copy, read_only);
+            REQUIRE(d.status == STATUS_SUCCESS);
+            for (const auto& [name, content] : files)
+                count += read_file(d / name) != content;
+            if (read_only) {
+                const bool untouched = copy.bytes() == disk;
+                CHECK(untouched);
+            }
+        }
         return count;
     };
 
@@ -759,6 +892,20 @@ TEST_CASE("replaying the journal does not damage files written later", "[fs]")
             CHECK(damaged(image.bytes()) == 0);   // as if the computer stopped here
         }
     }
+    if (checksums)
+        CHECK(replayed > 20);   // the journal was really needed
+}
+
+// Without a journal nothing protects the disk from a crash in the middle
+TEST_CASE("a disk whose journal cannot be read is not written", "[fs]")
+{
+    TestImage image(L"nojournal.img");
+    const auto journal = add_journal_checksums(image);
+    const std::vector<char> zeros(4096, 0);
+    image.poke(static_cast<long>(journal[0]), zeros.data(), zeros.size());
+
+    CHECK(Drive(image, false).status == EXT4W_STATUS_ORPHAN_RECOVERY_REQUIRED);
+    CHECK(Drive(image, true).status == STATUS_SUCCESS);   // reading is fine
 }
 
 // Each time a disk is mounted, its journal is written from the beginning, over
@@ -766,6 +913,8 @@ TEST_CASE("replaying the journal does not damage files written later", "[fs]")
 TEST_CASE("the journal of an earlier mount is never replayed", "[fs]")
 {
     TestImage image(L"sessions.img");
+    if (GENERATE(false, true))
+        add_journal_checksums(image);
     auto write = [](const Drive& d, const wchar_t* name, int count) {
         for (int i = 0; i < count; i++)
             REQUIRE(write_file(d / (name + std::to_wstring(i)), "text"));
