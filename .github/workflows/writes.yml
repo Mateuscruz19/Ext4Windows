@@ -97,9 +97,12 @@ jobs:
           name: disk-${{ matrix.name }}
       - name: Compare every file with the ext4 driver of Linux
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-utils >/dev/null
-          # -S: the empty parts take no space
-          qemu-img convert -S 4k -O raw disk.vhdx disk.raw
+          python3 scripts/vhdx_to_raw.py disk.vhdx disk.raw
+          # qemu-img cannot open sectors of 4096 bytes. Where it can, both must agree.
+          if [ ${{ matrix.sector }} = 512 ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq qemu-utils >/dev/null
+            qemu-img compare -f raw -F vhdx disk.raw disk.vhdx
+          fi
           device=$(sudo losetup --find --show --partscan --sector-size ${{ matrix.sector }} disk.raw)
           sudo mkdir -p /mnt/disk
           sudo mount -t ext4 -o errors=remount-ro "${device}p1" /mnt/disk
