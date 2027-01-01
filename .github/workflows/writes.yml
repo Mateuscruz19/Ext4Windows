@@ -45,8 +45,11 @@ jobs:
         run: ./scripts/install-winfsp.ps1 -Install
 
       - name: Install the ext4 tools of Linux
-        shell: pwsh
-        run: C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed e2fsprogs
+        uses: cygwin/cygwin-install-action@v7
+        with:
+          install-dir: C:\cygwin
+          packages: e2fsprogs
+          add-to-path: false
 
       - name: Build
         run: |
@@ -59,8 +62,9 @@ jobs:
           $number = ./scripts/make_test_disk.ps1 -Path "$PWD\disk.vhdx" -Size ${{ matrix.size }} -SectorSize ${{ matrix.sector }}
           # These tools see disk 0 as /dev/sda, disk 1 as /dev/sdb...
           $device = "/dev/sd$([char](97 + $number))1"
-          $env:PATH += ';C:\msys64\usr\bin;C:\msys64\usr\sbin'
-          python scripts/check_writes.py build/tests "disk${number}:1" $device --linux C:/msys64/usr/bin/env.exe --manifest files.json ${{ matrix.options }}
+          $env:PATH += ';C:\cygwin\bin;C:\cygwin\usr\sbin;C:\cygwin\sbin'
+          C:\cygwin\bin\env.exe ls -l $device; C:\cygwin\bin\env.exe e2fsck -V
+          python scripts/check_writes.py build/tests "disk${number}:1" $device --linux C:/cygwin/bin/env.exe --manifest files.json ${{ matrix.options }}
           $code = $LASTEXITCODE
           Dismount-DiskImage "$PWD\disk.vhdx" | Out-Null
           exit $code

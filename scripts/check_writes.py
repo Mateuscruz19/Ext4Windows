@@ -240,7 +240,7 @@ class Disk:
         # Linux turns on checksums in the journal the first time it mounts a
         # disk. debugfs does the same without Linux running.
         code, text = self.run_linux("debugfs", "-w", "-f", "-", text="journal_open -c -v 3\njournal_close\n")
-        code, text = self.run_linux("debugfs", "-R", "logdump -S")
+        code, text = self.run_linux("dumpe2fs", "-h")
         if "journal_checksum_v3" not in text:
             sys.exit(f"the journal has no checksums: {text}")
 
