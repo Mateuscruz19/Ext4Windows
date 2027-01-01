@@ -271,7 +271,8 @@ LRESULT CALLBACK TrayIcon::WndProc(HWND hwnd, UINT msg,
         //
         // Docs: https://learn.microsoft.com/en-us/windows/win32/shell/
         //       notification-area
-        if (LOWORD(lParam) == WM_LBUTTONDBLCLK) {
+        // NIN_BALLOONUSERCLICK = click on one of our notices.
+        if (LOWORD(lParam) == WM_LBUTTONDBLCLK || LOWORD(lParam) == NIN_BALLOONUSERCLICK) {
             g_tray_instance->LaunchInteractive();
             return 0;
         }

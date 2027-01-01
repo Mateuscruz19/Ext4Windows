@@ -89,14 +89,14 @@ Name: "{group}\Installation and safety notes"; Filename: "{app}\INSTALL.md"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 ; Desktop (optional)
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Check: not IsUpdate
 
 [Registry]
 ; Auto-start on login (optional)
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "Ext4Windows"; \
     ValueData: """{app}\{#MyAppExeName}"" --server"; \
-    Tasks: autostart; Flags: uninsdeletevalue
+    Tasks: autostart; Check: not IsUpdate; Flags: uninsdeletevalue
 ; The app's own settings can turn this on later. Remove it with the app.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: none; ValueName: "Ext4Windows"; Flags: dontcreatekey uninsdeletevalue
@@ -112,6 +112,9 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; \
     Flags: nowait postinstall skipifsilent runasoriginaluser; \
     Check: CanLaunchExt4Windows
+; The app's Update button closed it. Open it again.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; \
+    Check: IsUpdate and CanLaunchExt4Windows
 
 [UninstallRun]
 ; Stop server before uninstall
@@ -131,6 +134,21 @@ const
   // Required file version: 2.1.25156.0
   WinFspRequiredVersionMS = $00020001;
   WinFspRequiredVersionLS = $62440000;
+
+// Started by the app's Update button (see start_setup in src/update.hpp).
+// What the user changed since the first installation must stay that way.
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+// Runs after Windows gave permission. The mutex tells the app, which closes.
+function InitializeSetup: Boolean;
+begin
+  if IsUpdate then
+    CreateMutex('Local\Ext4WindowsSetup');
+  Result := True;
+end;
 
 function GetWinFspInstallDir(var InstallDir: String): Boolean;
 begin
@@ -181,8 +199,16 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   MsiPath: String;
   ExitCode: Integer;
+  I: Integer;
 begin
   Result := '';
+
+  // Wait for the app to close, so that its file can be replaced
+  for I := 1 to 100 do begin
+    if (not IsUpdate) or (FindWindowByClassName('Ext4WindowsGUI') = 0) then
+      Break;
+    Sleep(100);
+  end;
 
   if IsWinFspCurrent then begin
     Log('WinFsp 2.1.25156 or newer is already installed.');

@@ -25,7 +25,6 @@
 #include "platform.hpp"
 
 #include <cstdint>
-#include <cstring>
 
 #pragma comment(lib, "version.lib")   // GetFileVersionInfoW
 
@@ -79,34 +78,12 @@ inline bool load_winfsp()
     return winfsp_ready() && LoadLibraryW(winfsp_dll().c_str()) != nullptr;
 }
 
-// Writes the installer inside the .exe to `path`. The returned handle keeps
-// every other program from changing the file while it is open.
+// Writes the installer inside the .exe to `path`. See write_locked.
 inline HANDLE unpack_winfsp(const std::wstring& path)
 {
     HRSRC found = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_WINFSP_MSI), RT_RCDATA);
-    if (!found)
-        return INVALID_HANDLE_VALUE;
-    const void* data = LockResource(LoadResource(nullptr, found));
-    const DWORD size = SizeofResource(nullptr, found);
-
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        return file;
-    DWORD done = 0;
-    BOOL ok = WriteFile(file, data, size, &done, nullptr) && done == size;
-    CloseHandle(file);
-
-    // It will run as Administrator, so check it again once nobody can change it
-    file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-    std::string copy(size + 1, '\0');
-    ok = ok && file != INVALID_HANDLE_VALUE &&
-         ReadFile(file, copy.data(), size + 1, &done, nullptr) && done == size &&
-         memcmp(copy.data(), data, size) == 0;
-    if (!ok && file != INVALID_HANDLE_VALUE) {
-        CloseHandle(file);
-        file = INVALID_HANDLE_VALUE;
-    }
-    return file;
+    return found ? write_locked(path, LockResource(LoadResource(nullptr, found)), SizeofResource(nullptr, found))
+                 : INVALID_HANDLE_VALUE;
 }
 
 // Installs WinFsp, or repairs it when it is already there. Windows asks for

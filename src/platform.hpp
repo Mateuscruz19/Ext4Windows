@@ -29,11 +29,15 @@
 //   EXT4W_TEST_OPENED      file that lists what would have been opened
 //   EXT4W_TEST_WINFSP      folder where WinFsp would be installed
 //   EXT4W_TEST_MSIEXEC     program to run in place of the Windows Installer
+//   EXT4W_TEST_UPDATE      address of the releases, in place of GitHub
+//   EXT4W_TEST_SETUP       program to run in place of the downloaded setup
+//   EXT4W_TEST_INSTALLED   "1": behave as if the setup installed this program
 
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "debug_log.hpp"
@@ -139,6 +143,30 @@ inline DWORD run_as_admin(const std::wstring& program, const std::wstring& argum
         GetExitCodeProcess(sei.hProcess, exit_code);
     CloseHandle(sei.hProcess);
     return wait == WAIT_OBJECT_0 ? ERROR_SUCCESS : ERROR_TIMEOUT;
+}
+
+// Writes an installer to a new file. The returned handle keeps every other
+// program from changing it while it is open. INVALID_HANDLE_VALUE on failure.
+inline HANDLE write_locked(const std::wstring& path, const void* data, DWORD size)
+{
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return file;
+    DWORD done = 0;
+    BOOL ok = WriteFile(file, data, size, &done, nullptr) && done == size;
+    CloseHandle(file);
+
+    // It will run as Administrator, so check it again once nobody can change it
+    file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    std::string copy(size_t(size) + 1, '\0');
+    ok = ok && file != INVALID_HANDLE_VALUE &&
+         ReadFile(file, copy.data(), size + 1, &done, nullptr) && done == size &&
+         memcmp(copy.data(), data, size) == 0;
+    if (!ok && file != INVALID_HANDLE_VALUE) {
+        CloseHandle(file);
+        file = INVALID_HANDLE_VALUE;
+    }
+    return file;
 }
 
 // Open a file, folder or web page with the program Windows uses for it

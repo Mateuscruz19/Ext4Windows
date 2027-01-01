@@ -42,6 +42,7 @@
 #include "../partition_scanner.hpp" // scan_ext4_partitions
 #include "../platform.hpp"         // Administrator, opening programs
 #include "../winfsp_setup.hpp"     // the driver that creates the drives
+#include "../update.hpp"           // newer versions
 #include "../utils.hpp"            // NO_LABEL
 
 // Windows headers
@@ -64,6 +65,7 @@
 #include <windowsx.h>  // GET_X_LPARAM / GET_Y_LPARAM
 #pragma comment(lib, "dwmapi.lib")
 
+#include <atomic>
 #include <ctime>
 #include <string>
 #include <thread>
@@ -90,6 +92,14 @@ static HWND g_hwnd = nullptr;                          // Main window handle
 static ICoreWebView2Controller* g_controller = nullptr; // WebView controller
 static ICoreWebView2* g_webview = nullptr;              // WebView instance
 static bool g_active = true;                            // Does our window have focus?
+
+// True while the setup waits for permission. The server must stay closed.
+// atomic: more than one thread uses it.
+// Docs: https://en.cppreference.com/w/cpp/atomic/atomic
+static std::atomic<bool> g_updating{false};
+
+// Tests have windows of their own, apart from an installed copy
+static const wchar_t* WINDOW_CLASS = L"Ext4WindowsGUI" EXT4W_INSTANCE;
 
 // Navy from the logo (#112551). Also the color of the window frame.
 static const COLORREF COLOR_NAVY = RGB(0x11, 0x25, 0x51);
@@ -209,6 +219,7 @@ static bool start_server()
 static bool ensure_server()
 {
     if (is_server_running()) return true;
+    if (g_updating) return false;
     if (!start_server()) return false;
 
     // Wait for server to start (up to 3 seconds)
@@ -561,6 +572,87 @@ static bool json_get_bool(const std::wstring& json, const std::wstring& key)
 // Sent by the thread below when it ends. wParam is the Windows error.
 static const UINT WM_WINFSP_DONE = WM_APP + 2;
 
+// ─── Updates ─────────────────────────────────────────────────────────
+// Each of these runs in a thread and answers with a message: the page belongs
+// to the window's thread, and no other may touch it.
+static const UINT WM_UPDATE_FOUND = WM_APP + 3;    // lParam: an Update, to delete
+static const UINT WM_UPDATE_FAILED = WM_APP + 4;   // lParam: why, see install_update
+
+// What the page's bar offers. Only changed by the window's thread.
+static Update g_update;
+
+static void look_for_update(HWND window)
+{
+    delete_old_setups();
+    const Update update = find_update();
+    if (!update.version.empty())
+        PostMessageW(window, WM_UPDATE_FOUND, 0, reinterpret_cast<LPARAM>(new Update(update)));
+}
+
+// Closes the other windows of the app and waits until they are gone. One that
+// is still opening starts the server first, and only then closes.
+// Docs: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-findwindowexw
+static void close_other_windows(HWND window)
+{
+    for (int i = 0; i < 100; i++) {   // 10 seconds
+        bool found = false;
+        for (HWND other = nullptr; (other = FindWindowExW(nullptr, other, WINDOW_CLASS, nullptr)) != nullptr;) {
+            if (other == window)
+                continue;
+            found = true;
+            if (i == 0)
+                PostMessageW(other, WM_CLOSE, 0, 0);
+        }
+        if (!found)
+            return;
+        Sleep(100);
+    }
+}
+
+static bool nothing_mounted() { return send_pipe_command("STATUS") == "OK No active mounts"; }
+
+// Replaces the app. Returns nullptr when the setup took over, and then this
+// window must close. Otherwise the app stays as it was, and the answer is why:
+//   busy  a drive is mounted
+//   net   the setup did not arrive whole
+//   no    the setup was not allowed to run
+static const wchar_t* install_update(HWND window, const Update& update)
+{
+    if (!nothing_mounted())
+        return L"busy";
+    std::wstring path;
+    HANDLE file = download_setup(update, path);
+    if (file == INVALID_HANDLE_VALUE)
+        return L"net";
+
+    const wchar_t* problem = nullptr;
+    if (!nothing_mounted()) {   // mounted during the download
+        problem = L"busy";
+    } else {
+        // The setup does not run while the server does, and another window
+        // would start the server again
+        g_updating = true;
+        close_other_windows(window);
+        send_pipe_command("QUIT");
+        for (int i = 0; i < 100; i++) {   // 10 seconds
+            HANDLE mutex = OpenMutexW(SYNCHRONIZE, FALSE, SERVER_MUTEX_NAME);
+            if (!mutex)
+                break;
+            CloseHandle(mutex);
+            Sleep(100);
+        }
+        if (!start_setup(path)) {
+            problem = L"no";
+            g_updating = false;
+            ensure_server();
+        }
+    }
+    CloseHandle(file);
+    if (problem)
+        DeleteFileW(path.c_str());
+    return problem;
+}
+
 static void OnWebMessageReceived(const std::wstring& message)
 {
     std::wstring cmd = json_get_string(message, L"command");
@@ -751,6 +843,21 @@ static void OnWebMessageReceived(const std::wstring& message)
         std::thread([window = g_hwnd] {
             PostMessageW(window, WM_WINFSP_DONE, install_winfsp(), 0);
         }).detach();
+        return;
+    }
+
+    // ── Update the app ──
+    if (cmd == L"GUI_UPDATE") {
+        std::thread([window = g_hwnd, update = g_update] {
+            const wchar_t* problem = install_update(window, update);
+            PostMessageW(window, problem ? WM_UPDATE_FAILED : WM_CLOSE, 0, reinterpret_cast<LPARAM>(problem));
+        }).detach();
+        return;
+    }
+
+    // ── Page of the new version ──
+    if (cmd == L"GUI_UPDATE_PAGE") {
+        open_with_windows(releases_url() + L"/tag/v" + to_wide(g_update.version));
         return;
     }
 
@@ -996,6 +1103,7 @@ static void InitWebView(HWND hwnd)
                                         json += L"}";
                                         post_to_js(json);
                                         post_window_state(g_hwnd);
+                                        std::thread(look_for_update, g_hwnd).detach();
 
                                         return S_OK;
                                     }).Get(),
@@ -1092,8 +1200,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
     }
 
+    case WM_UPDATE_FOUND: {
+        auto* update = reinterpret_cast<Update*>(lParam);
+        g_update = *update;
+        delete update;
+        post_to_js(L"{\"type\":\"update\",\"version\":\"" + to_wide(g_update.version) + L"\",\"installed\":" +
+                   (installed_by_setup() ? L"true" : L"false") + L"}");
+        return 0;
+    }
+
+    case WM_UPDATE_FAILED:
+        post_to_js(std::wstring(L"{\"type\":\"update_failed\",\"why\":\"") +
+                   reinterpret_cast<const wchar_t*>(lParam) + L"\"}");
+        return 0;
+
     case WM_TIMER:
-        if (wParam == TIMER_SERVER_CHECK && g_webview) {
+        if (wParam == TIMER_SERVER_CHECK && g_webview && !g_updating) {
             bool running = is_server_running();
             // Tell JS to update the server status indicator
             std::wstring json = L"{\"type\":\"server_status\",\"running\":";
@@ -1176,7 +1298,7 @@ int gui_main()
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = CreateSolidBrush(COLOR_NAVY);  // Painted as the window frame
-    wc.lpszClassName = L"Ext4WindowsGUI";
+    wc.lpszClassName = WINDOW_CLASS;
 
     // Load the app icon from resources (same icon as the tray)
     wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));  // IDI_APPICON = 1
@@ -1198,7 +1320,7 @@ int gui_main()
     // ── Create the window ──
     g_hwnd = CreateWindowExW(
         0,                          // No extended styles
-        L"Ext4WindowsGUI",         // Window class name
+        WINDOW_CLASS,              // Window class name
         L"Ext4Windows",            // Window title
         WS_OVERLAPPEDWINDOW,       // Title bar is removed in WM_NCCALCSIZE
         x, y, win_w, win_h,       // Position and size

@@ -21,6 +21,7 @@
 #include "blockdev_partition.hpp"
 #include "debug_log.hpp"
 #include "platform.hpp"
+#include "update.hpp"
 #include "utils.hpp"
 
 #include <cstdio>
@@ -775,6 +776,26 @@ static bool wait_for_old_server(HANDLE mutex)
     return false;
 }
 
+// Shows a notice when GitHub has a newer version: soon after the start, then
+// once a day. Runs in its own thread, so the drives never wait for it.
+static void announce_updates(TrayIcon& tray)
+{
+#ifndef EXT4W_TEST_INSTANCE
+    Sleep(5000);   // let the server start
+#endif
+    std::string announced;
+    for (;;) {
+        const ext4windows::Update update = ext4windows::find_update();
+        if (!update.version.empty() && update.version != announced) {
+            announced = update.version;
+            wchar_t text[128];
+            swprintf_s(text, L"Version %hs is available. You have %hs.", announced.c_str(), EXT4W_VERSION);
+            tray.ShowBalloon(L"Ext4Windows Update", text);
+        }
+        Sleep(24 * 60 * 60 * 1000);
+    }
+}
+
 // --- Server Entry Point ---
 
 int run_server()
@@ -829,99 +850,7 @@ int run_server()
     TrayIcon tray(manager);
     manager.SetTrayIcon(&tray);
 
-    // ── Background update check ─────────────────────────────
-    // Check GitHub for a newer release on startup. Runs in a
-    // background thread so it doesn't block the server.
-    //
-    // Uses PowerShell to fetch the GitHub API (simpler than
-    // WinHTTP for a single request). Compares the latest tag
-    // with our compiled-in version.
-    //
-    // In Python, this would be:
-    //   r = requests.get("https://api.github.com/repos/.../releases/latest")
-    //   if r.json()["tag_name"] > f"v{current_version}":
-    //       show_notification("Update available!")
-    //
-    // Docs: https://docs.github.com/en/rest/releases/releases
-#ifndef EXT4W_TEST_INSTANCE   // tests do not call GitHub
-    std::thread update_thread([&tray]() {
-        Sleep(5000);  // Wait 5s before checking (let server start)
-
-        dbg("UpdateCheck: starting");
-
-        // Write a PowerShell one-liner to temp file and run it.
-        // The script fetches the latest release tag from GitHub.
-        wchar_t temp_dir[MAX_PATH] = {};
-        GetTempPathW(MAX_PATH, temp_dir);
-        std::wstring result_file = std::wstring(temp_dir)
-            + L"ext4windows_update.txt";
-        DeleteFileW(result_file.c_str());
-
-        // PowerShell command: fetch latest release tag from GitHub API
-        std::wstring ps_cmd =
-            L"-NoProfile -ExecutionPolicy Bypass -Command \""
-            L"try { "
-            L"[Net.ServicePointManager]::SecurityProtocol = "
-            L"[Net.SecurityProtocolType]::Tls12; "
-            L"$r = Invoke-RestMethod -Uri "
-            L"'https://api.github.com/repos/Mateuscruz19/Ext4Windows"
-            L"/releases/latest' -TimeoutSec 10; "
-            L"$r.tag_name | Out-File -Encoding ascii '"
-            + result_file + L"'"
-            L" } catch { }\"";
-
-        STARTUPINFOW si = {};
-        si.cb = sizeof(si);
-        PROCESS_INFORMATION pi = {};
-
-        if (!CreateProcessW(
-                L"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-                const_cast<LPWSTR>(ps_cmd.c_str()),
-                nullptr, nullptr, FALSE,
-                CREATE_NO_WINDOW,
-                nullptr, nullptr, &si, &pi)) {
-            dbg("UpdateCheck: failed to launch PowerShell");
-            return;
-        }
-
-        WaitForSingleObject(pi.hProcess, 30000);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-
-        // Read the result file
-        FILE* f = _wfopen(result_file.c_str(), L"r");
-        if (!f) {
-            dbg("UpdateCheck: no result file (network error?)");
-            return;
-        }
-        char tag[64] = {};
-        if (!fgets(tag, sizeof(tag), f)) {
-            fclose(f);
-            return;
-        }
-        fclose(f);
-        DeleteFileW(result_file.c_str());
-
-        // Trim whitespace/newline
-        size_t len = strlen(tag);
-        while (len > 0 && (tag[len - 1] == '\n' || tag[len - 1] == '\r'
-                           || tag[len - 1] == ' '))
-            tag[--len] = '\0';
-
-        dbg("UpdateCheck: latest=%s current=v%s", tag, EXT4W_VERSION);
-
-        if (ext4windows::is_newer_version(tag, EXT4W_VERSION)) {
-            dbg("UpdateCheck: new version available!");
-            wchar_t msg[128];
-            swprintf_s(msg, L"Version %hs is available. You have v%hs.",
-                       tag, EXT4W_VERSION);
-            tray.ShowBalloon(L"Ext4Windows Update", msg);
-        } else {
-            dbg("UpdateCheck: up to date");
-        }
-    });
-    update_thread.detach();
-#endif
+    std::thread(announce_updates, std::ref(tray)).detach();
 
     // Message loop — required for the tray icon to receive events.
     // This blocks until PostQuitMessage(0) is called (by QUIT command

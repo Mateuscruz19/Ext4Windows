@@ -101,6 +101,25 @@ Assert ($LASTEXITCODE -eq 0 -and (Test-Path 'Y:\')) 'the installed app mounts a 
 & "$folder\ext4w.exe" quit | Out-Null
 Wait-For { -not (Test-Server) } 'the server stopped'
 
+Write-Host '--- The Update button of the app'
+# What the user turned off in the app stays off, and the app opens again
+Remove-ItemProperty $run Ext4Windows
+$arguments = '/SILENT', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/UPDATE=1'
+$process = Start-Process $Setup -PassThru -ArgumentList $arguments
+$null = $process.Handle
+$seen = $false
+while (-not $process.WaitForExit(20)) {
+    $mutex = $null
+    if ([Threading.Mutex]::TryOpenExisting('Local\Ext4WindowsSetup', [ref] $mutex)) { $seen = $true; $mutex.Dispose() }
+}
+Assert ($process.ExitCode -eq 0) 'the update installs'
+Assert $seen 'the setup tells the app that it may close'
+Wait-For { (Get-Process ext4windows -ErrorAction SilentlyContinue).MainWindowTitle -contains 'Ext4Windows' } 'the app opens again'
+Assert (-not (Get-ItemProperty $run).Ext4Windows) 'it still does not start with Windows'
+Assert ((Get-PathCount) -eq 1) 'the folder is still in PATH once'
+Get-Process ext4windows | Stop-Process -Force
+Wait-For { -not (Test-Server) } 'the app closed'
+
 Write-Host '--- Uninstall'
 $uninstall = $installed[0].UninstallString.Trim('"')
 $null = Invoke-Program $uninstall '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'

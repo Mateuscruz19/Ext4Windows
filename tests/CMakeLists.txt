@@ -104,6 +104,7 @@ endfunction()
 
 set(_src ${CMAKE_SOURCE_DIR}/src)
 add_program_test(test_cli_run)
+add_program_test(test_update)
 add_program_test(test_tui ${_src}/gui/gui_stub.cpp)
 add_program_test(test_tray ${_src}/tray_icon.cpp ${_src}/server.cpp ${_src}/partition_scanner.cpp
     ${_src}/ext4_filesystem.cpp ${_src}/blockdev_partition.cpp)
@@ -132,9 +133,10 @@ add_test(NAME modern_ext4   COMMAND test_modern_ext4)
 add_test(NAME filesystem    COMMAND test_filesystem --durations yes)
 add_test(NAME partitions    COMMAND test_partitions)
 add_test(NAME cli_run       COMMAND test_cli_run --durations yes)
+add_test(NAME update        COMMAND test_update --durations yes)
 add_test(NAME tui           COMMAND test_tui --durations yes)
 add_test(NAME tray          COMMAND test_tray --durations yes)
 add_test(NAME gui           COMMAND test_gui --durations yes)
 
 # These pick a free drive letter and share one server, so they take turns
-set_tests_properties(filesystem cli_run tui tray gui PROPERTIES RESOURCE_LOCK drive_letters TIMEOUT 120)
+set_tests_properties(filesystem cli_run update tui tray gui PROPERTIES RESOURCE_LOCK drive_letters TIMEOUT 120)

@@ -5,6 +5,17 @@ All notable changes to Ext4Windows will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - Unreleased
+
+### Added
+
+- The window says when there is a new version, and its Update button downloads
+  and installs it. It waits until no disk is mounted, and checks the file
+  against the SHA-256 list of the release. For a copy from the zip, the button
+  opens the download page.
+- The app looks for a new version once a day, not only when it opens. Clicking
+  the notice opens the window.
+
 ## [2.0.0] - 2026-12-31
 
 A new window, a new command line, and one file that runs without installing

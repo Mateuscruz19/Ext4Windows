@@ -320,6 +320,15 @@ public:
         return exit_code_;
     }
 
+    // The window closes without a click. Call save_coverage before.
+    bool closes_itself()
+    {
+        if (WaitForSingleObject(thread_.native_handle(), 15000) != WAIT_OBJECT_0)
+            return false;
+        thread_.join();
+        return true;
+    }
+
 private:
     // Data of the browser inside the window. The browser holds it for a moment
     // after the last window closes.
@@ -350,6 +359,7 @@ private:
         return future.get();
     }
 
+public:
     // Names of the page's functions that ran, for scripts/check_tests.py
     void save_coverage()
     {
@@ -369,6 +379,7 @@ private:
         }
     }
 
+private:
     std::thread thread_;
     DWORD thread_id_ = 0;
     HHOOK hook_ = nullptr;
@@ -954,4 +965,103 @@ TEST_CASE("the window says when WinFsp could not be installed", "[gui][window]")
     window.js("winfspDone(true,3010)");
     CHECK(window.js("$('toast').textContent") == window.js("T.winfsp_boot[0]"));
     CHECK(window.js("$('need').hidden") == "true");
+}
+
+TEST_CASE("the window installs a new version and gives way to it", "[gui][window][update]")
+{
+    Sandbox sandbox;
+    sandbox.write_config("language=1\n");
+    WebServer web;
+    web.publish("99.0.0", "new setup");
+    Setting address(L"EXT4W_TEST_UPDATE", web.url()), installed(L"EXT4W_TEST_INSTALLED", L"1");
+    FakeSetup setup(sandbox, true);
+    std::ofstream(sandbox.folder / L"ext4windows_update_old.exe") << "left by the last update";
+
+    Window window;
+    CHECK(window.becomes("$('news').hidden", "false"));
+    CHECK(window.js("$('news-t').textContent") == u8"A versão 99.0.0 está disponível.");
+    CHECK(window.js("$('btn-update').textContent") == "Atualizar");
+    CHECK_FALSE(std::filesystem::exists(sandbox.folder / L"ext4windows_update_old.exe"));
+    window.js("$('btn-news').click()");
+    CHECK(wait_until([&] { return sandbox.opened() == to_utf8(web.url()) + "/tag/v99.0.0\n"; }));
+
+    // A second window would start the server again
+    Program other = start(L"ext4windows_test.exe", L"", CREATE_NO_WINDOW);
+    HWND second = nullptr;
+    CHECK(wait_until([&] {
+        second = nullptr;
+        while ((second = FindWindowExW(nullptr, second, WINDOW_CLASS, nullptr)) == g_hwnd && second) {}
+        return second != nullptr;
+    }));
+
+    window.js("$('btn-update').click()");
+    CHECK(window.js("$('btn-update').disabled + $('btn-update').textContent") == "trueAtualizando...");
+    window.save_coverage();
+    CHECK(window.closes_itself());
+    finish(other);   // waits until it closes, at any point of its start
+    CHECK(setup.asked() == "/SILENT /NORESTART /NOCLOSEAPPLICATIONS /UPDATE=1\n");
+    CHECK_FALSE(is_server_running());
+    g_updating = false;   // the real program ends here
+}
+
+TEST_CASE("the app stays as it was when the update fails", "[gui][window][update]")
+{
+    Sandbox sandbox;
+    sandbox.write_config("language=0\n");
+    TestImage image(L"gui update.img");
+    WebServer web;
+    web.publish("99.0.0", "new setup");
+    Setting address(L"EXT4W_TEST_UPDATE", web.url()), installed(L"EXT4W_TEST_INSTALLED", L"1");
+    FakeSetup refused(sandbox, false);
+    auto leftovers = [&] {
+        for (const auto& file : std::filesystem::directory_iterator(sandbox.folder))
+            if (file.path().filename().wstring().rfind(SETUP_FILE, 0) == 0)
+                return true;
+        return false;
+    };
+
+    Window window;
+    REQUIRE(window.becomes("$('news').hidden", "false"));
+    const char* open = "S.updating || $('btn-update').disabled";
+
+    // Windows asks and the user refuses
+    window.js("$('btn-update').click()");
+    CHECK(window.becomes("$('toast').textContent", window.js("T.upd_no[0]")));
+    CHECK(window.js(open) == "false");
+    CHECK(wait_until([] { return is_server_running(); }));
+    CHECK_FALSE(leftovers());
+
+    // Not the file in the list
+    web.stop();
+    window.js("$('btn-update').click()");
+    CHECK(window.becomes("$('toast').textContent", window.js("T.upd_net[0]")));
+    CHECK(window.js(open) == "false");
+
+    // A mounted drive is never taken away
+    choose(window, image.path);
+    window.js("act()");
+    CHECK(window.becomes("S.mounts.length", "1"));
+    CHECK(window.js("$('btn-update').disabled") == "true");
+    CHECK(window.js("$('news-t').textContent") == "Version 99.0.0 is available. Unmount the disks to update.");
+    window.js("update()");
+    CHECK(window.becomes("$('toast').textContent", window.js("T.upd_mounted[0]")));
+    CHECK(send_pipe_command("STATUS").find("1 mount(s)") != std::string::npos);
+
+    window.js("$('btn-later').click()");
+    CHECK(window.js("$('news').hidden") == "true");
+}
+
+TEST_CASE("a copy from the zip opens the download page", "[gui][window][update]")
+{
+    Sandbox sandbox;
+    sandbox.write_config("language=0\n");
+    WebServer web;
+    web.publish("99.0.0", "new setup");
+    Setting address(L"EXT4W_TEST_UPDATE", web.url());
+    Window window;
+    REQUIRE(window.becomes("$('news').hidden", "false"));
+    CHECK(window.js("$('btn-update').textContent + $('btn-news').hidden") == "Downloadtrue");
+    window.js("$('btn-update').click()");
+    CHECK(wait_until([&] { return sandbox.opened() == to_utf8(web.url()) + "/tag/v99.0.0\n"; }));
+    CHECK(window.js("S.updating") == "false");
 }

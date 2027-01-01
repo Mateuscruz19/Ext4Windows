@@ -22,10 +22,16 @@
 #include "test_image.hpp"
 #include "platform.hpp"
 #include "winfsp_setup.hpp"
+#include "update.hpp"
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
+#include <thread>
+
+#pragma comment(lib, "ws2_32.lib")   // socket and the rest
 
 struct Result {
     int code = -1;
@@ -275,6 +281,133 @@ private:
     std::filesystem::path folder_;
     std::wstring real_;   // before the settings below change where to look
     Setting target_, installer_;
+};
+
+// Stands in for GitHub: a small web server on this computer. Fill `files`
+// before asking for them.
+class WebServer {
+public:
+    std::map<std::string, std::string> files, redirects;   // by path
+    std::string cut;   // the connection falls in the middle of this one
+
+    WebServer()
+    {
+        WSADATA data;
+        REQUIRE(WSAStartup(MAKEWORD(2, 2), &data) == 0);
+        listener_ = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // any free port
+        int size = sizeof(address);
+        REQUIRE(bind(listener_, reinterpret_cast<sockaddr*>(&address), size) == 0);
+        REQUIRE(getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &size) == 0);
+        REQUIRE(listen(listener_, 8) == 0);
+        port_ = ntohs(address.sin_port);
+        thread_ = std::thread([this] {
+            for (SOCKET client; (client = accept(listener_, nullptr, nullptr)) != INVALID_SOCKET;)
+                answer(client);
+        });
+    }
+    ~WebServer()
+    {
+        stop();
+        WSACleanup();
+    }
+    WebServer(const WebServer&) = delete;
+
+    void stop()
+    {
+        if (!thread_.joinable())
+            return;
+        closesocket(listener_);
+        thread_.join();
+    }
+    std::wstring url() const { return L"http://127.0.0.1:" + std::to_wstring(port_); }
+
+    // The latest release, the way release.yml makes it
+    void publish(const std::string& version, const std::string& setup)
+    {
+        const std::string name = "Ext4Windows-" + version + "-setup.exe";
+        files["/latest/download/SHA256SUMS.txt"] = ext4windows::sha256(setup) + "  " + name + "\r\n";
+        files["/download/v" + version + "/" + name] = setup;
+    }
+
+private:
+    void answer(SOCKET client)
+    {
+        std::string request;
+        char buffer[2048];
+        for (int got; request.find("\r\n\r\n") == std::string::npos &&
+                      (got = recv(client, buffer, sizeof(buffer), 0)) > 0;)
+            request.append(buffer, got);
+        const size_t start = request.find(' ') + 1;
+        const std::string path = request.substr(start, request.find(' ', start) - start);
+
+        std::string reply = "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnone";
+        if (redirects.count(path)) {
+            reply = "HTTP/1.1 302 Found\r\nLocation: " + redirects[path] +
+                    "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        } else if (files.count(path)) {
+            const std::string& file = files[path];
+            reply = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(file.size()) +
+                    "\r\nConnection: close\r\n\r\n" + file;
+            if (path == cut)
+                reply.resize(reply.size() - file.size() / 2);
+        }
+        for (size_t sent = 0; sent < reply.size();) {
+            const int n = send(client, reply.data() + sent, static_cast<int>(reply.size() - sent), 0);
+            if (n <= 0)
+                break;
+            sent += n;
+        }
+        shutdown(client, 1 /* SD_SEND */);
+        while (recv(client, buffer, sizeof(buffer), 0) > 0) {}   // until the other side is done
+        closesocket(client);
+    }
+
+    SOCKET listener_ = INVALID_SOCKET;
+    int port_ = 0;
+    std::thread thread_;
+};
+
+// A script in place of the downloaded setup. It writes down what it was asked
+// and ends with an error, as when the user refuses. When `allowed`, it stays
+// open and the mutex of a setup that got its permission appears.
+class FakeSetup {
+public:
+    FakeSetup(const Sandbox& sandbox, bool allowed)
+        : asked_(sandbox.folder / L"setup_asked.txt"),
+          program_(L"EXT4W_TEST_SETUP", (sandbox.folder / L"setup.cmd").wstring())
+    {
+        std::filesystem::remove(asked_);
+        std::ofstream(sandbox.folder / L"setup.cmd")
+            << "@echo off\n>\"%~dp0setup_asked.txt\" echo %*\n" << (allowed ? "ping -n 3 127.0.0.1 >nul\n" : "")
+            << "exit /b 2\n";
+        if (allowed)
+            thread_ = std::thread([this] {
+                // Only after the script started, as in a real setup
+                while (!stop_ && asked().empty())
+                    Sleep(20);
+                HANDLE mutex = CreateMutexW(nullptr, FALSE, SETUP_MUTEX_NAME);
+                while (!stop_)
+                    Sleep(20);
+                CloseHandle(mutex);
+            });
+    }
+    ~FakeSetup()
+    {
+        stop_ = true;
+        if (thread_.joinable())
+            thread_.join();
+    }
+    FakeSetup(const FakeSetup&) = delete;
+    std::string asked() const { return text_of(asked_); }
+
+private:
+    std::filesystem::path asked_;
+    Setting program_;
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
 };
 
 inline std::wstring quoted(const TestImage& image) { return L"\"" + image.path + L"\""; }

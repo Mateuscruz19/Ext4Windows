@@ -109,8 +109,10 @@ main { flex: 1; min-height: 0; overflow: auto; background: linear-gradient(#fff,
     background: linear-gradient(#fff, #EFF2F7 50%, #DAE0EA 51%, #EAEEF4); box-shadow: inset 0 0 0 1px rgba(255,255,255,.8);
 }
 .btn:hover { border-color: #C4682A; background: linear-gradient(#fff, #FFF3E8 50%, #FFDDBF 51%, #FFEBD9); }
+.btn.main { color: #fff; border-color: var(--black); background: linear-gradient(#5A6D9A, #2A3F72 50%, #14244C 51%, #263C70); box-shadow: inset 0 1px 0 rgba(255,255,255,.35); }
+.btn.main:hover { background: linear-gradient(#7F92BF, #456099 50%, #263C70 51%, #4562A0); }
 .btn:active { background: linear-gradient(#DAE0EA, #EAEEF4); }
-.btn:disabled { color: #5D6880; background: #EEF1F6; border-color: var(--line); }
+.btn:disabled, .btn.main:disabled { color: #5D6880; background: #EEF1F6; border-color: var(--line); }
 input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--navy); }
 select { height: 34px; padding: 0 6px; border: 1px solid #6F7D98; border-radius: 3px; background: #F3F6FB; }
 
@@ -169,7 +171,9 @@ select { height: 34px; padding: 0 6px; border: 1px solid #6F7D98; border-radius:
 
 .need { flex: none; display: flex; align-items: center; gap: 16px; padding: 10px 20px; border-top: 1px solid #C4682A; background: linear-gradient(#FFF6EE, #FFDDBF); }
 .need span { flex: 1; }
+.need.news { border-color: #7C8AA5; background: linear-gradient(#fff, #E3E9F3); }
 .toast { position: fixed; right: 20px; bottom: 104px; max-width: 460px; overflow-wrap: anywhere; padding: 11px 16px; border: 1px solid #6F7D98; border-radius: 4px; background: linear-gradient(#fff, #E9EEF6); box-shadow: 0 4px 14px rgba(5,8,15,.4); visibility: hidden; opacity: 0; transition: opacity .15s; }
+.need:not([hidden]) ~ .toast { bottom: 156px; }   /* above the bar */
 .toast.show { visibility: visible; opacity: 1; }
 .toast.err { border-color: #C4682A; background: linear-gradient(#FFF6EE, #FFDDBF); }
 .lang { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; background: rgba(5,8,15,.6); }
@@ -291,6 +295,13 @@ select { height: 34px; padding: 0 6px; border: 1px solid #6F7D98; border-radius:
     <button class="btn" id="btn-winfsp" onclick="installWinfsp()"></button>
 </div>
 
+<div class="need news" id="news" role="status" hidden>
+    <span id="news-t"></span>
+    <button class="btn" onclick="$('news').hidden = true" data-i="upd_later" id="btn-later"></button>
+    <button class="btn" onclick="post('GUI_UPDATE_PAGE')" data-i="upd_news" id="btn-news"></button>
+    <button class="btn main" onclick="update()" id="btn-update"></button>
+</div>
+
 <div class="deck" id="deck">
     <div class="lcd" aria-live="polite"><small id="lcd-t"></small><div><b id="lcd-d"></b><span id="lcd-s"></span></div></div>
     <div class="ctl" id="ctl-mount">
@@ -334,6 +345,15 @@ var T = {
     winfsp_boot: ["WinFsp installed. Restart Windows to finish.", "WinFsp instalado. Reinicie o Windows para concluir.", "WinFsp instalado. Reinicia Windows para terminar.", "WinFsp installiert. Starten Sie Windows neu.", "WinFsp installé. Redémarrez Windows pour terminer.", "WinFsp 已安装，请重启 Windows 完成安装。", "WinFsp をインストールしました。Windows を再起動してください。", "WinFsp установлен. Перезагрузите Windows."],
     winfsp_no: ["Windows did not allow the installation. Try again and accept.", "O Windows não permitiu a instalação. Tente de novo e aceite.", "Windows no permitió la instalación. Inténtalo de nuevo y acepta.", "Windows hat die Installation nicht erlaubt. Erneut versuchen und zustimmen.", "Windows n'a pas autorisé l'installation. Réessayez et acceptez.", "Windows 未允许安装。请重试并接受。", "インストールが許可されませんでした。もう一度試して許可してください。", "Windows не разрешила установку. Повторите и согласитесь."],
     winfsp_err: ["Could not install WinFsp. Windows error:", "Não foi possível instalar o WinFsp. Erro do Windows:", "No se pudo instalar WinFsp. Error de Windows:", "WinFsp konnte nicht installiert werden. Windows-Fehler:", "Impossible d'installer WinFsp. Erreur Windows :", "无法安装 WinFsp。Windows 错误：", "WinFsp をインストールできませんでした。Windows エラー:", "Не удалось установить WinFsp. Ошибка Windows:"],
+    upd_new: ["Version {v} is available.", "A versão {v} está disponível.", "La versión {v} está disponible.", "Version {v} ist verfügbar.", "La version {v} est disponible.", "新版本 {v} 可用。", "バージョン {v} が利用できます。", "Доступна версия {v}."],
+    upd_mounted: ["Unmount the disks to update.", "Desmonte os discos para atualizar.", "Desmonta los discos para actualizar.", "Zum Aktualisieren Laufwerke aushängen.", "Démontez les disques pour mettre à jour.", "请先卸载磁盘再更新。", "更新するにはディスクをアンマウントしてください。", "Чтобы обновить, отключите диски."],
+    upd_now: ["Update", "Atualizar", "Actualizar", "Aktualisieren", "Mettre à jour", "更新", "更新", "Обновить"],
+    upd_get: ["Download", "Baixar", "Descargar", "Herunterladen", "Télécharger", "下载", "ダウンロード", "Скачать"],
+    upd_run: ["Updating...", "Atualizando...", "Actualizando...", "Wird aktualisiert...", "Mise à jour...", "正在更新...", "更新中...", "Обновление..."],
+    upd_news: ["What's new", "Novidades", "Novedades", "Neuerungen", "Nouveautés", "更新内容", "更新内容", "Что нового"],
+    upd_later: ["Later", "Depois", "Más tarde", "Später", "Plus tard", "稍后", "後で", "Позже"],
+    upd_net: ["Could not download the update. Check the connection and try again.", "Não foi possível baixar a atualização. Confira a conexão e tente de novo.", "No se pudo descargar la actualización. Comprueba la conexión e inténtalo de nuevo.", "Das Update konnte nicht geladen werden. Verbindung prüfen und erneut versuchen.", "Impossible de télécharger la mise à jour. Vérifiez la connexion et réessayez.", "无法下载更新。请检查网络连接后重试。", "更新をダウンロードできませんでした。接続を確認して、もう一度試してください。", "Не удалось скачать обновление. Проверьте соединение и повторите."],
+    upd_no: ["The app was not updated. Try again and accept when Windows asks.", "O app não foi atualizado. Tente de novo e aceite quando o Windows pedir.", "La aplicación no se actualizó. Inténtalo de nuevo y acepta cuando Windows lo pida.", "Die App wurde nicht aktualisiert. Erneut versuchen und der Windows-Anfrage zustimmen.", "L'application n'a pas été mise à jour. Réessayez et acceptez la demande de Windows.", "应用未更新。请重试，并在 Windows 询问时接受。", "アプリは更新されませんでした。もう一度試して、Windows の確認で許可してください。", "Приложение не обновлено. Повторите и согласитесь на запрос Windows."],
     view_github: ["View on GitHub", "Ver no GitHub", "Ver en GitHub", "Auf GitHub anzeigen", "Voir sur GitHub", "在GitHub上查看", "GitHubで見る", "На GitHub"],
     nav_disks: ["Disks", "Discos", "Discos", "Laufwerke", "Disques", "磁盘", "ディスク", "Диски"],
     nav_about: ["About", "Sobre", "Acerca de", "Info", "À propos", "关于", "情報", "О программе"],
@@ -399,7 +419,7 @@ function each(sel, fn) { document.querySelectorAll(sel).forEach(fn); }
 /* ═══ State ═══ */
 /* sel: path of the selected disk or image. parts: null until the first search. */
 var S = { tab: 'disks', known: false, mounts: [], parts: null, recent: [], sel: null, busy: '', scanning: false,
-          installing: false, winfsp: true, writes: false, opened: false, online: true, max: false, version: '' };
+          installing: false, winfsp: true, update: null, updating: false, writes: false, opened: false, online: true, max: false, version: '' };
 var DOWN = 'M2 3h18l-9 10zM2 17h18v3H2z', FOLDER = 'M2 4h7l2 3h9v12H2z';
 
 function applyLang() {
@@ -506,7 +526,7 @@ function lists() {
 
     $('recent-n').textContent = tr('recent_n').replace('{n}', S.recent.length);
     $('btn-clear').disabled = !S.recent.length;
-    showWinfsp(); deck();
+    showWinfsp(); showUpdate(); deck();
 }
 
 function pick(src) {
@@ -536,7 +556,7 @@ function deck() {
     $('lcd-t').textContent = tr(t); $('lcd-t').className = t === 'mount_rw' ? 'warm' : '';
     $('lcd-d').textContent = !src ? '' : m ? m.d + ':' : drv ? drv + ':' : '';
     $('lcd-s').textContent = s;
-    $('act').disabled = !!S.busy || (!m && !drv);
+    $('act').disabled = !!S.busy || S.updating || (!m && !drv);
     $('drv').disabled = $('rw').disabled = $('btn-unmount').disabled = !!S.busy;
     $('act-l').textContent = tr(m ? 'open' : 'mount_btn');
     $('act-p').setAttribute('d', m ? FOLDER : DOWN);
@@ -555,7 +575,7 @@ function send(command, busy, done) {
     });
 }
 function act() {
-    if (!S.sel || S.busy) return;
+    if (!S.sel || S.busy || S.updating) return;
     if (mountOf(S.sel)) { openSel(); return; }
     var d = $('drv').value;
     send((partOf(S.sel) ? 'MOUNT_PARTITION ' : 'MOUNT ') + d + ($('rw').checked ? ' RW ' : ' RO ') + S.sel, 'mounting', tr('mounted_on') + ' ' + d + ':');
@@ -614,6 +634,28 @@ function winfspDone(ok, code) {
     toast(ok ? tr(code === 3010 ? 'winfsp_boot' : 'winfsp_ok') : code === 1223 ? tr('winfsp_no') : tr('winfsp_err') + ' ' + code, !ok);
 }
 
+/* ═══ New version of the app ═══ */
+/* S.update: { version, installed }. A copy from the zip is not installed. */
+function showUpdate() {
+    if (!S.update) return;
+    var wait = S.update.installed && S.mounts.length > 0;   /* updating closes the server */
+    $('news-t').textContent = tr('upd_new').replace('{v}', S.update.version) + (wait ? ' ' + tr('upd_mounted') : '');
+    $('btn-update').textContent = tr(S.updating ? 'upd_run' : S.update.installed ? 'upd_now' : 'upd_get');
+    $('btn-update').disabled = S.updating || wait;
+    $('btn-later').hidden = S.updating;
+    $('btn-news').hidden = !S.update.installed;   /* the other button opens the same page */
+}
+function update() {
+    if (!S.update.installed) { post('GUI_UPDATE_PAGE'); return; }
+    S.updating = true; showUpdate(); deck();
+    post('GUI_UPDATE');
+}
+/* why: 'busy', 'net' or 'no'. When it works this window closes. */
+function updateFailed(why) {
+    S.updating = false; showUpdate(); deck();
+    toast(tr(why === 'busy' ? 'upd_mounted' : 'upd_' + why), true);
+}
+
 function doScan() {
     S.scanning = true; lists();
     post('GUI_SCAN');
@@ -645,6 +687,8 @@ window.chrome.webview.addEventListener('message', function(e) {
     if (d.type === 'window') { S.max = d.maximized; showMax(); document.body.classList.toggle('inactive', !d.active); }
     if (d.type === 'file_selected') pickFile(d.path);
     if (d.type === 'recent') { S.recent = d.files; lists(); }
+    if (d.type === 'update') { S.update = d; $('news').hidden = false; showUpdate(); }
+    if (d.type === 'update_failed') updateFailed(d.why);
     if (d.type === 'winfsp') winfspDone(d.ok, d.code);
     if (d.type === 'scan_results') showScan(d.partitions, d.error);
     if (d.type === 'init') {
@@ -690,7 +734,7 @@ document.addEventListener('keydown', function(e) {
     if (p) { e.preventDefault(); go(p); }
 });
 
-setInterval(function() { if (S.tab === 'disks' && !S.busy) refreshStatus(); }, 5000);
+setInterval(function() { if (S.tab === 'disks' && !S.busy && !S.updating) refreshStatus(); }, 5000);
 applyLang();
 refreshStatus();
 </script>

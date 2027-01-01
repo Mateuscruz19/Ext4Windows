@@ -140,21 +140,38 @@ TEST_CASE("the tray opens the window", "[tray]")
     TestImage image(L"tray4.img");
     // Start this script in place of the program, to see that it was started
     const auto script = sandbox.folder / L"window.cmd";
-    // Try again while an earlier copy still holds the file
-    std::ofstream(script) << "@echo off\n:again\n"
-                             "(echo %~1started>> \"%~dp0started.txt\") 2>nul || goto again\n";
+    // Each copy makes a folder of its own. One file for all would be in use
+    // while another copy writes to it.
+    std::ofstream(script) << "@echo off\n:again\nmd \"%~dp0started%random%%~1\" 2>nul || goto again\n";
     HWND tray = nullptr;
     {
         Setting exe(L"EXT4W_TEST_EXE", L"");
         REQUIRE(run(L"ext4windows_test.exe", L"status").code == 0);
     }
     Setting exe(L"EXT4W_TEST_EXE", script.wstring());
-    Program server = start(L"ext4windows_test.exe", L"--server-daemon", CREATE_NO_WINDOW);
+    Program server = start(L"ext4windows_test.exe", L"--server-daemon --debug", CREATE_NO_WINDOW);
     REQUIRE(wait_until([&] { return (tray = server_window(L"Ext4WindowsTrayClass")) != nullptr; }));
-    SendMessageW(tray, WM_COMMAND, MENU_OPEN, 0);
-    CHECK(wait_until([&] { return text_of(sandbox.folder / L"started.txt") == "started\n"; }));
-    SendMessageW(tray, CLICK, 0, WM_LBUTTONDBLCLK);
-    CHECK(wait_until([&] { return text_of(sandbox.folder / L"started.txt") == "started\nstarted\n"; }));
+    auto count = [&] {
+        int found = 0;
+        for (const auto& item : std::filesystem::directory_iterator(sandbox.folder))
+            found += item.path().filename().wstring().rfind(L"started", 0) == 0;
+        return found;
+    };
+    // The coverage tool sometimes ends a script before its first line, so a
+    // click gets three chances
+    auto opens = [&](UINT message, WPARAM wParam, LPARAM lParam) {
+        const int before = count();
+        for (int i = 0; i < 3; i++) {
+            SendMessageW(tray, message, wParam, lParam);
+            if (wait_until([&] { return count() > before; }, 4))
+                return true;
+        }
+        UNSCOPED_INFO(text_of(ext4windows::server_log_path()));
+        return false;
+    };
+    CHECK(opens(WM_COMMAND, MENU_OPEN, 0));
+    CHECK(opens(CLICK, 0, WM_LBUTTONDBLCLK));
+    CHECK(opens(CLICK, 0, NIN_BALLOONUSERCLICK));   // a click on a notice
     SendMessageW(tray, WM_COMMAND, MENU_QUIT, 0);
     CHECK(finish(server).code == 0);
 }
@@ -224,6 +241,22 @@ static void plug_in_disk(const Sandbox& sandbox, const wchar_t* name, BYTE parti
         SendMessageW(hwnd, WM_DEVICECHANGE, DBT_DEVICEARRIVAL, device);
         return TRUE;
     }, reinterpret_cast<LPARAM>(device));
+}
+
+TEST_CASE("the server says when there is a new version", "[tray]")
+{
+    Sandbox sandbox;
+    WebServer web;
+    web.publish("99.1.2", "setup");
+    Setting address(L"EXT4W_TEST_UPDATE", web.url());
+    Program server = start(L"ext4w_test.exe", L"--server-daemon --debug", CREATE_NO_WINDOW);
+    CHECK(wait_until([&] {
+        return text_of(ext4windows::server_log_path())
+                   .find("Ext4Windows Update: Version 99.1.2 is available. You have " EXT4W_VERSION ".") !=
+               std::string::npos;
+    }));
+    CHECK(ext4w(L"quit").code == 0);
+    CHECK(finish(server).code == 0);
 }
 
 TEST_CASE("plugging in a Linux disk shows a notice", "[tray]")
