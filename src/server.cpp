@@ -712,21 +712,27 @@ static void pipe_server_thread(MountManager& manager)
     }
     sa.lpSecurityDescriptor = psd;
 
-    while (!manager.QuitRequested()) {
-        // Create a named pipe instance and wait for a client
-        HANDLE pipe = CreateNamedPipeW(
+    // A lambda is a small function inside another one, like a nested def in
+    // Python. [&] lets it use the variables of this function.
+    // Docs: https://en.cppreference.com/w/cpp/language/lambda
+    auto open_pipe = [&] {
+        return CreateNamedPipeW(
             PIPE_NAME,
             PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-            1,                  // Only 1 instance (one client at a time)
+            2,                  // the one in use and the next one
             PIPE_BUFFER_SIZE,
             PIPE_BUFFER_SIZE,
             0,                  // Default timeout
             psd ? &sa : nullptr);
+    };
 
+    HANDLE pipe = open_pipe();
+    while (!manager.QuitRequested()) {
         if (pipe == INVALID_HANDLE_VALUE) {
             dbg("CreateNamedPipe failed: %lu", GetLastError());
             Sleep(1000);
+            pipe = open_pipe();
             continue;
         }
 
@@ -737,6 +743,7 @@ static void pipe_server_thread(MountManager& manager)
         if (!connected) {
             dbg("ConnectNamedPipe failed: %lu", GetLastError());
             CloseHandle(pipe);
+            pipe = open_pipe();
             continue;
         }
 
@@ -750,11 +757,17 @@ static void pipe_server_thread(MountManager& manager)
             dbg("Pipe: response sent OK");
         }
 
+        // Open the next pipe before closing this one. A program that finds no
+        // pipe, even for an instant, believes that there is no server. It
+        // would start another, which takes over when this one quits.
+        HANDLE next = manager.QuitRequested() ? INVALID_HANDLE_VALUE : open_pipe();
+
         // Disconnect and close pipe for this client
         dbg("Pipe: disconnecting client");
         FlushFileBuffers(pipe);
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);
+        pipe = next;
         dbg("Pipe: client disconnected, waiting for next");
     }
 

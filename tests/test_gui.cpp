@@ -194,6 +194,29 @@ TEST_CASE("the window starts the server and talks to it", "[gui]")
     CHECK(send_pipe_command("NONSENSE") == "ERROR Unknown command: NONSENSE");
 }
 
+// Whoever finds no pipe starts another server, which takes over after a quit
+TEST_CASE("the server can be reached between one client and the next", "[gui]")
+{
+    Sandbox sandbox;
+    Setting exe(L"EXT4W_TEST_EXE", test_folder() + L"ext4windows_test.exe");
+    REQUIRE(ensure_server());
+    int missing = 0;
+    for (int i = 0; i < 2000; i++) {
+        HANDLE pipe = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                  OPEN_EXISTING, 0, nullptr);
+        if (pipe == INVALID_HANDLE_VALUE) {
+            missing += GetLastError() == ERROR_FILE_NOT_FOUND;
+            continue;
+        }
+        DWORD mode = PIPE_READMODE_MESSAGE;
+        SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
+        if (pipe_send(pipe, "STATUS"))
+            pipe_recv(pipe);
+        CloseHandle(pipe);
+    }
+    CHECK(missing == 0);
+}
+
 TEST_CASE("the window says so when the server cannot start", "[gui]")
 {
     Sandbox sandbox;

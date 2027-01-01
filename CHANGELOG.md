@@ -30,6 +30,7 @@ app in the middle and has Linux check the disk.
   new files disappeared.
 - Allowing writes on a disk of 2 TB took minutes, because the app prepared all of
   it at once. It now prepares each part when it is used.
+- `ext4windows quit` sometimes left a second copy of the app running.
 - Big folders got slower with every new file, because finding one file listed the
   whole folder.
 - A new empty folder could be unreadable in Linux, which reported a wrong
