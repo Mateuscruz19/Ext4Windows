@@ -798,9 +798,9 @@ static void announce_updates(TrayIcon& tray)
 #endif
     std::string announced;
     for (;;) {
-        const ext4windows::Update update = ext4windows::find_update();
-        if (!update.version.empty() && update.version != announced) {
-            announced = update.version;
+        const std::string version = ext4windows::find_update();
+        if (!version.empty() && version != announced) {
+            announced = version;
             wchar_t text[128];
             swprintf_s(text, L"Version %hs is available. You have %hs.", announced.c_str(), EXT4W_VERSION);
             tray.ShowBalloon(L"Ext4Windows Update", text);

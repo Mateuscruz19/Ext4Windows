@@ -5,6 +5,13 @@ All notable changes to Ext4Windows will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - Unreleased
+
+### Changed
+
+- Looking for a new version no longer counts as a download of the app on
+  GitHub. It reads the address of the last release, and no file.
+
 ## [2.1.0] - 2027-01-01
 
 The app now updates itself, recovers better from a crash while writing, and is

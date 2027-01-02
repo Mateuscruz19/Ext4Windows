@@ -575,18 +575,18 @@ static const UINT WM_WINFSP_DONE = WM_APP + 2;
 // ─── Updates ─────────────────────────────────────────────────────────
 // Each of these runs in a thread and answers with a message: the page belongs
 // to the window's thread, and no other may touch it.
-static const UINT WM_UPDATE_FOUND = WM_APP + 3;    // lParam: an Update, to delete
+static const UINT WM_UPDATE_FOUND = WM_APP + 3;    // lParam: a std::string, to delete
 static const UINT WM_UPDATE_FAILED = WM_APP + 4;   // lParam: why, see install_update
 
 // What the page's bar offers. Only changed by the window's thread.
-static Update g_update;
+static std::string g_new_version;
 
 static void look_for_update(HWND window)
 {
     delete_old_setups();
-    const Update update = find_update();
-    if (!update.version.empty())
-        PostMessageW(window, WM_UPDATE_FOUND, 0, reinterpret_cast<LPARAM>(new Update(update)));
+    const std::string version = find_update();
+    if (!version.empty())
+        PostMessageW(window, WM_UPDATE_FOUND, 0, reinterpret_cast<LPARAM>(new std::string(version)));
 }
 
 // Closes the other windows of the app and waits until they are gone. One that
@@ -616,12 +616,12 @@ static bool nothing_mounted() { return send_pipe_command("STATUS") == "OK No act
 //   busy  a drive is mounted
 //   net   the setup did not arrive whole
 //   no    the setup was not allowed to run
-static const wchar_t* install_update(HWND window, const Update& update)
+static const wchar_t* install_update(HWND window, const std::string& version)
 {
     if (!nothing_mounted())
         return L"busy";
     std::wstring path;
-    HANDLE file = download_setup(update, path);
+    HANDLE file = download_setup(version, path);
     if (file == INVALID_HANDLE_VALUE)
         return L"net";
 
@@ -848,8 +848,8 @@ static void OnWebMessageReceived(const std::wstring& message)
 
     // ── Update the app ──
     if (cmd == L"GUI_UPDATE") {
-        std::thread([window = g_hwnd, update = g_update] {
-            const wchar_t* problem = install_update(window, update);
+        std::thread([window = g_hwnd, version = g_new_version] {
+            const wchar_t* problem = install_update(window, version);
             PostMessageW(window, problem ? WM_UPDATE_FAILED : WM_CLOSE, 0, reinterpret_cast<LPARAM>(problem));
         }).detach();
         return;
@@ -857,7 +857,7 @@ static void OnWebMessageReceived(const std::wstring& message)
 
     // ── Page of the new version ──
     if (cmd == L"GUI_UPDATE_PAGE") {
-        open_with_windows(releases_url() + L"/tag/v" + to_wide(g_update.version));
+        open_with_windows(releases_url() + L"/tag/v" + to_wide(g_new_version));
         return;
     }
 
@@ -1201,10 +1201,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_UPDATE_FOUND: {
-        auto* update = reinterpret_cast<Update*>(lParam);
-        g_update = *update;
-        delete update;
-        post_to_js(L"{\"type\":\"update\",\"version\":\"" + to_wide(g_update.version) + L"\",\"installed\":" +
+        auto* version = reinterpret_cast<std::string*>(lParam);
+        g_new_version = *version;
+        delete version;
+        post_to_js(L"{\"type\":\"update\",\"version\":\"" + to_wide(g_new_version) + L"\",\"installed\":" +
                    (installed_by_setup() ? L"true" : L"false") + L"}");
         return 0;
     }

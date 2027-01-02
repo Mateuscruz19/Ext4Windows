@@ -30,6 +30,7 @@
 #include <map>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 #pragma comment(lib, "ws2_32.lib")   // socket and the rest
 
@@ -288,6 +289,7 @@ private:
 class WebServer {
 public:
     std::map<std::string, std::string> files, redirects;   // by path
+    std::vector<std::string> asked;   // every path, in order
     std::string cut;   // the connection falls in the middle of this one
 
     WebServer()
@@ -328,7 +330,9 @@ public:
     void publish(const std::string& version, const std::string& setup)
     {
         const std::string name = "Ext4Windows-" + version + "-setup.exe";
-        files["/latest/download/SHA256SUMS.txt"] = ext4windows::sha256(setup) + "  " + name + "\r\n";
+        redirects["/latest"] = "/tag/v" + version;
+        files["/tag/v" + version] = "the page";
+        files["/download/v" + version + "/SHA256SUMS.txt"] = ext4windows::sha256(setup) + "  " + name + "\r\n";
         files["/download/v" + version + "/" + name] = setup;
     }
 
@@ -342,6 +346,7 @@ private:
             request.append(buffer, got);
         const size_t start = request.find(' ') + 1;
         const std::string path = request.substr(start, request.find(' ', start) - start);
+        asked.push_back(path);
 
         std::string reply = "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnone";
         if (redirects.count(path)) {
@@ -353,6 +358,8 @@ private:
                     "\r\nConnection: close\r\n\r\n" + file;
             if (path == cut)
                 reply.resize(reply.size() - file.size() / 2);
+            if (request.rfind("HEAD ", 0) == 0)
+                reply.resize(reply.size() - file.size());
         }
         for (size_t sent = 0; sent < reply.size();) {
             const int n = send(client, reply.data() + sent, static_cast<int>(reply.size() - sent), 0);

@@ -24,26 +24,32 @@ using namespace ext4windows;
 
 static const std::string HASH(64, 'a');
 
-TEST_CASE("the list of files says which version is new", "[update]")
+TEST_CASE("the page of the last release says which version is new", "[update]")
 {
-    const std::string list = HASH + "  Ext4Windows-v2.1.0-portable.zip\r\n" +
-                             std::string(64, 'b') + "  ext4w.exe\r\n" +
-                             std::string(64, 'c') + "  Ext4Windows-2.1.0-setup.exe\r\n";
-    const Update update = read_update(list, "2.0.9");
-    CHECK(update.version == "2.1.0");
-    CHECK(update.hash == std::string(64, 'c'));
-    CHECK(read_update(list, "2.1.0").version.empty());
-    CHECK(read_update(list, "2.2.0").version.empty());
-    CHECK(read_update(HASH + "  Ext4Windows-2.10.0-setup.exe", "2.9.0").version == "2.10.0");
+    const std::wstring page = L"https://github.com/Mateuscruz19/Ext4Windows/releases/tag/v2.1.0";
+    CHECK(new_version(page, "2.0.9") == "2.1.0");
+    CHECK(new_version(page, "2.1.0").empty());
+    CHECK(new_version(page, "2.2.0").empty());
+    CHECK(new_version(L"https://github.com/a/b/releases/tag/v2.10.0", "2.9.0") == "2.10.0");
 }
 
-TEST_CASE("a strange list offers nothing", "[update]")
+TEST_CASE("a strange page offers nothing", "[update]")
 {
-    CHECK(read_update("", "1.0.0").version.empty());
-    CHECK(read_update("<html>Not Found</html>", "1.0.0").version.empty());
-    CHECK(read_update("abc  Ext4Windows-2.1.0-setup.exe", "1.0.0").version.empty());
-    CHECK(read_update(HASH + "  Ext4Windows-2.1.0-setup.exe.txt", "1.0.0").version.empty());
-    CHECK(read_update(HASH + "  Ext4Windows-2.1.0/../../x-setup.exe", "1.0.0").version.empty());
+    for (const wchar_t* page : { L"", L"https://github.com/a/b/releases", L"https://github.com/login",
+                                 L"/tag/v2.1", L"/tag/nightly", L"/tag/v2.1.0-beta", L"/tag/v2.1.0/../../x",
+                                 L"/tag/v02.1.0" })
+        CHECK(new_version(page, "1.0.0").empty());
+}
+
+TEST_CASE("the list of files says what the setup must contain", "[update]")
+{
+    const std::string name = "Ext4Windows-2.1.0-setup.exe";
+    CHECK(listed_hash(HASH + "  ext4w.exe\r\n" + std::string(64, 'c') + "  " + name + "\r\n", name) ==
+          std::string(64, 'c'));
+    CHECK(listed_hash("", name).empty());
+    CHECK(listed_hash("<html>Not Found</html>", name).empty());
+    CHECK(listed_hash("abc  " + name, name).empty());
+    CHECK(listed_hash(HASH + "  " + name + ".txt", name).empty());
 }
 
 TEST_CASE("SHA-256 is the standard one", "[update]")
@@ -70,16 +76,32 @@ TEST_CASE("a download arrives whole or not at all", "[update]")
     CHECK(download(web.url() + L"/big", 300000).empty());
 }
 
+TEST_CASE("the end of the redirects is found without reading the page", "[update]")
+{
+    WebServer web;
+    web.redirects["/old/latest"] = "/new/latest";   // after the project gets another name
+    web.redirects["/new/latest"] = "/new/tag/v2.1.0";
+    web.files["/new/tag/v2.1.0"] = "the page";
+    CHECK(final_address(web.url() + L"/old/latest") == web.url() + L"/new/tag/v2.1.0");
+    CHECK(final_address(web.url() + L"/missing").empty());
+    CHECK(final_address(L"not an address").empty());
+    web.stop();
+    CHECK(final_address(web.url() + L"/old/latest").empty());
+}
+
 TEST_CASE("an update is found on the web", "[update]")
 {
-    CHECK(find_update().version.empty());   // no address, no request
+    CHECK(find_update().empty());   // no address, no request
     WebServer web;
     Setting address(L"EXT4W_TEST_UPDATE", web.url());
-    CHECK(find_update().version.empty());
+    CHECK(find_update().empty());
     web.publish("99.0.0", "setup");
-    CHECK(find_update().version == "99.0.0");
+    web.asked.clear();
+    CHECK(find_update() == "99.0.0");
+    // GitHub counts every file it gives as a download of the app
+    CHECK(web.asked == std::vector<std::string>{ "/latest", "/tag/v99.0.0" });
     web.publish(EXT4W_VERSION, "setup");
-    CHECK(find_update().version.empty());
+    CHECK(find_update().empty());
 }
 
 TEST_CASE("only the setup in the list is kept, and nobody can change it", "[update]")
@@ -88,10 +110,9 @@ TEST_CASE("only the setup in the list is kept, and nobody can change it", "[upda
     WebServer web;
     Setting address(L"EXT4W_TEST_UPDATE", web.url());
     web.publish("99.0.0", std::string("MZ\0setup", 8));
-    const Update update = find_update();
 
     std::wstring path;
-    HANDLE file = download_setup(update, path);
+    HANDLE file = download_setup("99.0.0", path);
     REQUIRE(file != INVALID_HANDLE_VALUE);
     CHECK(text_of(path) == std::string("MZ\0setup", 8));
     CHECK(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr) ==
@@ -106,7 +127,8 @@ TEST_CASE("only the setup in the list is kept, and nobody can change it", "[upda
 
     web.files["/download/v99.0.0/Ext4Windows-99.0.0-setup.exe"] = "MZ other";
     path.clear();
-    CHECK(download_setup(update, path) == INVALID_HANDLE_VALUE);
+    CHECK(download_setup("99.0.0", path) == INVALID_HANDLE_VALUE);
+    CHECK(download_setup("99.0.1", path) == INVALID_HANDLE_VALUE);   // no list
     CHECK(path.empty());   // nothing was written
 }
 

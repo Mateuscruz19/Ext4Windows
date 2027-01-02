@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-project(Ext4Windows VERSION 2.1.0 LANGUAGES C CXX)
+project(Ext4Windows VERSION 2.1.1 LANGUAGES C CXX)
 
 # The version above is the only one to change. The code gets it here, the
 # resource file writes it in the .exe, and the installer reads it from there.

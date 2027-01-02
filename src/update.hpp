@@ -46,10 +46,11 @@ inline std::wstring releases_url()
 #endif
 }
 
-// A file from the web. Empty when anything goes wrong, or when it is larger
-// than `limit`.
+// Asks a web server for `url` and, when it answers 200, calls `answered` with
+// the open request. Redirects are followed.
 // Docs: https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview
-inline std::string download(const std::wstring& url, size_t limit)
+template <typename Answered>
+void ask_web(const wchar_t* method, const std::wstring& url, Answered answered)
 {
     wchar_t host[256] = {}, path[2048] = {};
     URL_COMPONENTSW parts = { sizeof(parts) };
@@ -58,38 +59,62 @@ inline std::string download(const std::wstring& url, size_t limit)
     parts.lpszUrlPath = path;
     parts.dwUrlPathLength = 2048;
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts))
-        return "";
+        return;
 
-    std::string data;
-    bool ok = false;
     HINTERNET session = WinHttpOpen(L"Ext4Windows/" EXT4W_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                     nullptr, nullptr, 0);
     HINTERNET server = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
-    HINTERNET request = server ? WinHttpOpenRequest(server, L"GET", path, nullptr, nullptr, nullptr,
+    HINTERNET request = server ? WinHttpOpenRequest(server, method, path, nullptr, nullptr, nullptr,
         parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
     if (request && WinHttpSendRequest(request, nullptr, 0, nullptr, 0, 0, 0) &&
         WinHttpReceiveResponse(request, nullptr)) {
-        DWORD status = 0, expected = 0, size = sizeof(DWORD), got = 0;
+        DWORD status = 0, size = sizeof(DWORD);
         WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr,
                             &status, &size, nullptr);
-        size = sizeof(DWORD);
-        const bool known = WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-                                               nullptr, &expected, &size, nullptr);
-        char buffer[16384];
-        ok = status == 200;
-        while (ok && (ok = WinHttpReadData(request, buffer, sizeof(buffer), &got)) && got > 0) {
-            data.append(buffer, got);
-            ok = data.size() <= limit;
-        }
-        ok = ok && (!known || data.size() == expected);   // else the connection fell
-        dbg("download: %ls status=%lu size=%zu", url.c_str(), status, data.size());
+        dbg("ask_web: %ls %ls status=%lu", method, url.c_str(), status);
+        if (status == 200)
+            answered(request);
     } else {
-        dbg("download: %ls err=%lu", url.c_str(), GetLastError());
+        dbg("ask_web: %ls %ls err=%lu", method, url.c_str(), GetLastError());
     }
     for (HINTERNET handle : { request, server, session })
         if (handle)
             WinHttpCloseHandle(handle);
+}
+
+// A file from the web. Empty when anything goes wrong, or when it is larger
+// than `limit`.
+inline std::string download(const std::wstring& url, size_t limit)
+{
+    std::string data;
+    bool ok = false;
+    ask_web(L"GET", url, [&](HINTERNET request) {
+        DWORD expected = 0, size = sizeof(DWORD), got = 0;
+        const bool known = WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                               nullptr, &expected, &size, nullptr);
+        char buffer[16384];
+        while ((ok = WinHttpReadData(request, buffer, sizeof(buffer), &got)) && got > 0) {
+            data.append(buffer, got);
+            if (data.size() > limit) {
+                ok = false;
+                break;
+            }
+        }
+        ok = ok && (!known || data.size() == expected);   // else the connection fell
+    });
     return ok ? data : "";
+}
+
+// Where the redirects of `url` end. Only the headers are asked for, not the page.
+inline std::wstring final_address(const std::wstring& url)
+{
+    wchar_t address[2048] = {};
+    ask_web(L"HEAD", url, [&](HINTERNET request) {
+        DWORD size = sizeof(address);
+        if (!WinHttpQueryOption(request, WINHTTP_OPTION_URL, address, &size))
+            address[0] = L'\0';
+    });
+    return address;
 }
 
 // SHA-256 as text, the way SHA256SUMS.txt has it
@@ -110,35 +135,40 @@ inline std::string sha256(const std::string& data)
     return text;
 }
 
-struct Update {
-    std::string version;   // "2.1.0", or empty when there is nothing new
-    std::string hash;      // SHA-256 of its setup
-};
+// The page of a release is .../releases/tag/v2.1.0. Returns "2.1.0" when that
+// is newer than `current`, and nothing for any other address.
+inline std::string new_version(const std::wstring& page, const std::string& current)
+{
+    const size_t tag = page.rfind(L"/tag/v");
+    int a = 0, b = 0, c = 0;
+    if (tag == std::wstring::npos || swscanf_s(page.c_str() + tag, L"/tag/v%d.%d.%d", &a, &b, &c) != 3)
+        return "";
+    const std::string version = std::to_string(a) + "." + std::to_string(b) + "." + std::to_string(c);
+    // Anything after the numbers would end up in the address of the setup
+    const bool exact = page.substr(tag) == L"/tag/v" + std::wstring(version.begin(), version.end());
+    return exact && is_newer_version("v" + version, current) ? version : "";
+}
+
+// The newer version, or nothing. GitHub leads /latest to the page of the last
+// release. Reading a file of the release here would count as one more download
+// of the app, every day and for every user.
+inline std::string find_update()
+{
+    const std::wstring url = releases_url();
+    return url.empty() ? "" : new_version(final_address(url + L"/latest"), EXT4W_VERSION);
+}
 
 // Every release has a list of its files, with lines like
 //   <64 digits>  Ext4Windows-2.1.0-setup.exe
-// which says both the version and what the file must contain.
-inline Update read_update(const std::string& list, const std::string& current)
+// Returns the digits of the file `name`, or nothing.
+inline std::string listed_hash(const std::string& list, const std::string& name)
 {
     std::istringstream lines(list);
-    std::string hash, name;
-    while (lines >> hash >> name) {
-        int a = 0, b = 0, c = 0;
-        if (sscanf_s(name.c_str(), "Ext4Windows-%d.%d.%d", &a, &b, &c) != 3)
-            continue;
-        const std::string version = std::to_string(a) + "." + std::to_string(b) + "." + std::to_string(c);
-        if (name == "Ext4Windows-" + version + "-setup.exe" && hash.size() == 64 &&
-            is_newer_version("v" + version, current))
-            return { version, hash };
-    }
-    return {};
-}
-
-inline Update find_update()
-{
-    const std::wstring url = releases_url();
-    return url.empty() ? Update{} : read_update(download(url + L"/latest/download/SHA256SUMS.txt", 1 << 16),
-                                                EXT4W_VERSION);
+    std::string hash, file;
+    while (lines >> hash >> file)
+        if (file == name && hash.size() == 64)
+            return hash;
+    return "";
 }
 
 // Did the setup put this program where it is? Copies from the zip are not
@@ -168,14 +198,18 @@ inline void delete_old_setups()
             DeleteFileW(it->path().c_str());
 }
 
-// Downloads the setup to `path` and compares it with the list. The returned
-// handle keeps every other program from changing the file while it is open.
-inline HANDLE download_setup(const Update& update, std::wstring& path)
+// Downloads the setup to `path` and compares it with the list of the release.
+// The returned handle keeps every other program from changing the file while
+// it is open.
+inline HANDLE download_setup(const std::string& version, std::wstring& path)
 {
-    const std::wstring version(update.version.begin(), update.version.end());
-    const std::string data = download(releases_url() + L"/download/v" + version + L"/Ext4Windows-" +
-                                      version + L"-setup.exe", 200 << 20);
-    if (data.empty() || sha256(data) != update.hash) {
+    const std::string name = "Ext4Windows-" + version + "-setup.exe";
+    const std::wstring folder = releases_url() + L"/download/v" +
+                                std::wstring(version.begin(), version.end()) + L"/";
+    const std::string hash = listed_hash(download(folder + L"SHA256SUMS.txt", 1 << 16), name);
+    const std::string data = hash.empty() ? "" :
+        download(folder + std::wstring(name.begin(), name.end()), 200 << 20);
+    if (data.empty() || sha256(data) != hash) {
         dbg("download_setup: not the file in the list");
         return INVALID_HANDLE_VALUE;
     }
